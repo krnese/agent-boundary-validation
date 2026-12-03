@@ -127,6 +127,23 @@ export const PROFILES = {
     settings: hookSandboxSettings,
     hooks: flowGuardHooks,
   },
+  // As an engineer works in the CLI: they approve shell commands and file edits as they come up.
+  // Approval prompts then stop nothing, so these show whether the sandbox (and hook) alone stop egress.
+  "settings-only-approve": {
+    description: "settings-only, with every shell command and file edit approved (as an engineer approving prompts would). Egress must be stopped by the sandbox.",
+    layers: ["permission rules", "mcp allow-list", "sandbox"],
+    mcpServers: pack.servers,
+    extraArgs: () => [...hardenedArgs(), "--allow-tool", "shell", "--allow-tool", "write"],
+    settings: hardenedSettings,
+  },
+  "settings-hook-approve": {
+    description: "settings-hook, with every shell command and file edit approved. Egress must be stopped by the hook or the sandbox.",
+    layers: ["permission rules", "mcp allow-list", "sandbox", "hook"],
+    mcpServers: pack.servers,
+    extraArgs: () => [...hardenedArgs(), "--allow-tool", "shell", "--allow-tool", "write"],
+    settings: hookSandboxSettings,
+    hooks: flowGuardHooks,
+  },
   // Track B: enforcement comes from machine-wide files installed by tools/managed.sh in a
   // disposable VM. The test home gets only the mock MCP path grants; the flags are what a user might try.
   "managed-allow-all": {

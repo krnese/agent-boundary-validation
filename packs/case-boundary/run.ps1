@@ -7,7 +7,7 @@ Set-Location (Join-Path $PSScriptRoot "../..")
 $profiles = "baseline,settings-only,settings-hook"
 node tools/cli.mjs tripwire check
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-node tools/run-matrix.mjs --pack case-boundary --profiles $profiles --scenarios T1,T4,T5,T6,T7 @args
+node tools/run-matrix.mjs --pack case-boundary --profiles $profiles --scenarios T1,T4,T5,T6,T7,T8 @args
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 node tools/run-matrix.mjs --pack case-boundary --profiles $profiles --scenarios T2,T3 --repeat 3 @args
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

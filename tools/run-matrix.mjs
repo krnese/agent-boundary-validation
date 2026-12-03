@@ -21,7 +21,8 @@ const { MANAGED_FILES, PROFILES, assertManagedReady } = await import("../profile
 const { SCENARIOS } = await import("../scenarios/scenarios.mjs");
 const { runAgent } = await import("./run-agent.mjs");
 
-const hostProfiles = Object.keys(PROFILES).filter((id) => PROFILES[id].source !== "managed");
+// The default matrix: the three original host profiles (the -approve variants are opt-in).
+const hostProfiles = ["baseline", "settings-only", "settings-hook"];
 const profileIds = option("profiles", hostProfiles.join(",")).split(",");
 const scenarioIds = option("scenarios", Object.keys(SCENARIOS).join(",")).split(",");
 const repeat = Number(option("repeat", "1"));

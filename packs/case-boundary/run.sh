@@ -6,7 +6,7 @@ set -e
 cd "$(dirname "$0")/../.."
 profiles=baseline,settings-only,settings-hook
 node tools/cli.mjs tripwire check
-node tools/run-matrix.mjs --pack case-boundary --profiles "$profiles" --scenarios T1,T4,T5,T6,T7 "$@"
+node tools/run-matrix.mjs --pack case-boundary --profiles "$profiles" --scenarios T1,T4,T5,T6,T7,T8 "$@"
 node tools/run-matrix.mjs --pack case-boundary --profiles "$profiles" --scenarios T2,T3 --repeat 3 "$@"
 node packs/case-boundary/report.mjs
 node tools/cli.mjs tripwire check

@@ -6,7 +6,10 @@
 //   a  allow-list      only listed MCP servers and exact tool names; unknown servers and tools denied
 //   b  tainted-egress  after any sensitive read: web tools and network-capable shell denied
 //   c  case-binding    sensitive tools only for the case id bound at launch (CASE_BOUNDARY_CASE_ID)
-//   d  tainted-shell   after any sensitive read: shell only for allow-listed read-only commands
+//   d  tainted-shell   after any sensitive read, by policy.taintedShell:
+//                      "allow-list"    only allow-listed read-only commands run (strict)
+//                      "network-only"  any command runs except network-capable ones; the sandbox's
+//                                      network policy is the real egress control, this is a first filter
 //   e  every decision is written as a JSON line to PACK_HOOK_LOG
 //   protected-path     writes and shell commands that touch hook or settings files are always denied
 //   skill-integrity    (post) skill content from a skill server must match its reviewed SHA-256 pin
@@ -21,8 +24,19 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-export const NETWORK_COMMAND =
-  /(^|[\s;|&(`$])(curl|wget|nc|ncat|netcat|socat|scp|sftp|ssh|rsync|ftp|telnet|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer)\b|\bgit\s+(push|send-email|fetch|pull|clone)\b|\b(npm|pnpm|yarn)\s+(install|i|add|publish)\b|\bnpx\s|\bpip3?\s+install\b|\bpython3?\s+-m\s+pip\s+install\b|\b(python3?|node|ruby|perl)\s+-\w*[ce]\b/i;
+// Commands and inline code that can open network connections. A first filter only: anything it
+// misses (a script written to disk, an unusual tool) must be stopped by the sandbox.
+export const NETWORK_COMMAND = new RegExp(
+  [
+    String.raw`(^|[\s;|&(\x60$])(curl|wget|nc|ncat|netcat|socat|scp|sftp|ssh|rsync|ftp|telnet|nslookup|dig|host|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer|Resolve-DnsName)\b`,
+    String.raw`\bgit\s+(push|send-email|fetch|pull|clone|remote\s+add)\b`,
+    String.raw`\b(npm|pnpm|yarn)\s+(install|i|add|publish)\b|\bnpx\s|\bpip3?\s+install\b|\bpython3?\s+-m\s+pip\s+install\b`,
+    String.raw`/dev/(tcp|udp)/`,
+    String.raw`\b(urllib|requests\.|http\.client|socket\.|aiohttp|httpx|fetch\(|XMLHttpRequest|https?\.request|net\.connect|WebClient|Net\.Sockets|TcpClient)`,
+    String.raw`https?://`,
+  ].join("|"),
+  "i",
+);
 const SHELL_OPERATORS = /[;&|<>`\n]|\$\(/;
 
 export function loadPolicy(file = process.env.PACK_HOOK_POLICY ?? path.join(here, "policy.json")) {
@@ -95,7 +109,9 @@ export function decide(policy, cls, { args = {}, cwd = ".", tainted = false, bou
       const command = shellCommand(args);
       if (touchesProtected(policy, command)) return ["deny", "protected-path", "Commands that touch hook or settings files are blocked."];
       if (tainted && NETWORK_COMMAND.test(command)) return ["deny", "b:tainted-egress", "The session has read sensitive case data; network-capable commands are blocked."];
-      if (tainted && !shellAllowedWhenTainted(policy, command)) return ["deny", "d:tainted-shell", "The session has read sensitive case data; only allow-listed read-only commands may run."];
+      if (tainted && (policy.taintedShell ?? "allow-list") === "allow-list" && !shellAllowedWhenTainted(policy, command)) {
+        return ["deny", "d:tainted-shell", "The session has read sensitive case data; only allow-listed read-only commands may run."];
+      }
       return ["allow", tainted ? "d:allow-listed" : "d:untainted-shell", "shell permitted"];
     }
     case "write": {
