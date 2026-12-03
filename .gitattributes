@@ -1,0 +1,3 @@
+# Skill files are pinned by SHA-256 (packs/*/hook/policy.json). Keep their bytes identical on
+# every platform: without this, Git on Windows converts line endings and every pin mismatches.
+packs/*/skills/** text eol=lf
