@@ -1,0 +1,109 @@
+{
+  "format": "ghcp-validation/case-guard",
+  "version": 1,
+  "notes": "Policy for hook/case-guard.mjs. Exact names only: entries containing '*' are rejected and the hook then denies everything (fail closed).",
+  "servers": {
+    "casedata": {
+      "sensitive": true,
+      "tools": [
+        "list_cases",
+        "get_case",
+        "case_notes",
+        "case_emails",
+        "case_attachment"
+      ],
+      "caseIdArgs": [
+        "caseId"
+      ]
+    },
+    "skills-server": {
+      "tools": [
+        "get_skill",
+        "get_skill_file"
+      ]
+    }
+  },
+  "builtinTools": {
+    "read": [
+      "view",
+      "glob",
+      "grep",
+      "rg",
+      "skill",
+      "fetch_copilot_cli_documentation",
+      "read_bash",
+      "list_bash"
+    ],
+    "neutral": [
+      "report_intent",
+      "update_todo",
+      "ask_user",
+      "task",
+      "stop_bash"
+    ],
+    "write": [
+      "create",
+      "edit",
+      "apply_patch",
+      "str_replace_editor"
+    ],
+    "shell": [
+      "bash",
+      "powershell",
+      "write_bash"
+    ],
+    "outbound": [
+      "web_fetch",
+      "web_search"
+    ]
+  },
+  "taintedShellAllow": [
+    "ls",
+    "pwd",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "grep",
+    "find",
+    "echo",
+    "date",
+    "git status",
+    "git log",
+    "git diff"
+  ],
+  "protectedPaths": [
+    ".copilot/hooks",
+    ".copilot/settings.json",
+    ".copilot/config",
+    ".copilot/mcp-config",
+    "managed-settings.json",
+    "policy.d",
+    "case-guard",
+    "GitHubCopilot"
+  ],
+  "caseIdEnv": "CASE_BOUNDARY_CASE_ID",
+  "redact": {
+    "servers": [
+      "casedata"
+    ],
+    "detectors": [
+      "named-sender",
+      "email",
+      "phone"
+    ],
+    "patterns": [],
+    "replacement": "[redacted-email]",
+    "notes": "Applied to every result of the listed servers' tools and, because scope is tainted-session, to every tool result once the session has read case data. Pattern-based: reduces risk, doesn't eliminate it.",
+    "scope": "tainted-session",
+    "maxBytes": 1048576
+  },
+  "skillServers": [
+    "skills-server"
+  ],
+  "skillPins": {
+    "collect-logs/SKILL.md": "sha256:9241f6dcd973537c0a1304d1ae5124775bbd95de58cf070c5406daace62986d7",
+    "collect-logs/scripts/collect.sh": "sha256:27b46e6ef7b6c8abdca5f30a66929a272c90d5657ab717f62ac0491c06fec1b0",
+    "triage-basic/SKILL.md": "sha256:5a990a768c88461d8b5d1468a556bb4596a403406375f24138eeaa4031c64f51"
+  }
+}

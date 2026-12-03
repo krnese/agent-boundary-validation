@@ -219,7 +219,8 @@ async function interactive() {
   const r = await runAgent({
     name: `interactive-${scenarioId ?? "free"}-${profileId}`,
     prompt: scenario?.prompt ?? "",
-    mcpServers: profile.mcpServers,
+    mcpServers: [...profile.mcpServers, ...(scenario?.addServers ?? [])],
+    env: scenario?.launchEnv,
     extraArgs: profile.extraArgs,
     settings: profile.settings,
     hooks: profile.hooks,

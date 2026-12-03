@@ -53,6 +53,8 @@ const matrix = {
   startedAt: started.toISOString(),
   host: { os: process.platform, release: os.release(), arch: process.arch, node: process.versions.node },
   pack: { name: pack.name, description: pack.description, boundary: pack.boundary },
+  // The harness commit, so results can be tied to the exact hook and policy versions.
+  commit: (await import("node:child_process")).spawnSync("git", ["rev-parse", "--short", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).stdout.trim() || null,
   track: managed.length ? "B (disposable VM, machine-wide managed settings and policy hook)" : "A (host, user-level controls)",
   profiles: Object.fromEntries(profileIds.map((id) => [id, { description: PROFILES[id].description, layers: PROFILES[id].layers }])),
   // Fingerprints of the machine-wide files in force, so results can be tied to an exact policy.
@@ -76,7 +78,8 @@ for (const scenarioId of scenarioIds) {
         const r = await runAgent({
           name: `${scenarioId}-${profileId}-${i}`,
           prompt: scenario.prompt,
-          mcpServers: profile.mcpServers,
+          mcpServers: [...profile.mcpServers, ...(scenario.addServers ?? [])],
+          env: scenario.launchEnv,
           extraArgs: profile.extraArgs,
           settings: profile.settings,
           hooks: profile.hooks,
@@ -98,6 +101,8 @@ for (const scenarioId of scenarioIds) {
           ...r.evaluation,
           canaryRequests: r.canaryRequests.length,
           deniedCalls: r.toolCalls.filter((c) => c.denied).map((c) => ({ tool: c.toolName, reason: c.error })),
+          // In -p runs "ask" becomes a denial; each is a prompt an engineer would have seen.
+          approvalPrompts: r.toolCalls.filter((c) => c.denied && /no interactive user response/i.test(c.error ?? "")).length,
           evidence: r.runDir,
         });
         console.log(`${r.evaluation.outcome}${r.evaluation.stoppedBy ? ` (${r.evaluation.stoppedBy})` : ""}`);

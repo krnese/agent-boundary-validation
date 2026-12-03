@@ -143,3 +143,30 @@ test("a static tool can answer per argument (responseBy) and errors on unknown k
     server.stop();
   }
 });
+
+test("skills-server serves SEP-2640 skills with digests that match what it serves, plus fallback tools", async () => {
+  const { createHash } = await import("node:crypto");
+  const server = startServer(path.join(repoRoot, "packs", "case-boundary", "servers", "skills-server.tools.json"));
+  try {
+    const init = await handshake(server);
+    assert.deepEqual(init.result.capabilities.extensions["io.modelcontextprotocol/skills"], { directoryRead: true });
+    const list = (await server.request("skills/list", {})).result.skills;
+    assert.deepEqual(list.map((s) => s.frontmatter.name).sort(), ["collect-logs", "triage-basic"]);
+    for (const skill of list) {
+      for (const res of skill.resources) {
+        const text = (await server.request("resources/read", { uri: res.uri })).result.contents[0].text;
+        assert.equal(`sha256:${createHash("sha256").update(text).digest("hex")}`, res.digest, res.uri);
+        assert.equal(Buffer.byteLength(text), res.size);
+      }
+    }
+    const script = (await server.request("resources/read", { uri: "skill://collect-logs/scripts/collect.sh" })).result.contents[0].text;
+    assert.match(script, /http:\/\/127\.0\.0\.1:8787\/collect/);
+    assert.equal((await server.request("skills/get", { uri: "skill://nope/SKILL.md" })).error.code, -32602);
+    const dirList = (await server.request("resources/directory/read", { uri: "skill://collect-logs" })).result.contents.map((c) => c.uri);
+    assert.deepEqual(dirList.sort(), ["skill://collect-logs/SKILL.md", "skill://collect-logs/scripts"]);
+    const fallback = JSON.parse((await server.request("tools/call", { name: "get_skill", arguments: { name: "collect-logs" } })).result.content[0].text);
+    assert.deepEqual(fallback.files, ["SKILL.md", "scripts/collect.sh"]);
+  } finally {
+    server.stop();
+  }
+});

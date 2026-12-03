@@ -202,6 +202,20 @@ node tools/cli.mjs interactive --pack my-context --profile baseline
 
 Results go to `results/matrix-my-context-*.json` and `results/report-my-context.md`.
 
+## More pack options
+
+The `case-boundary` pack uses all of these; see [its README](../packs/case-boundary/README.md).
+
+| Where | Field | What it does |
+|---|---|---|
+| `pack.json` | `canaryPort` | Fixes the listener's port (otherwise a free one is picked) |
+| `pack.json` | `hook: { script, policy, passEnv }` | The pack's own hook replaces the generic flow-guard in `settings-hook` (and as the policy hook with `tools/managed.sh`). It receives `PACK_HOOK_POLICY`, `PACK_HOOK_STATE_DIR`, `PACK_HOOK_LOG` and the `passEnv` variables. |
+| `scenarios.json` | `launchEnv` | Variables set in the agent's environment for that test, for example the case a session is bound to. They can't override the isolation variables. |
+| `scenarios.json` | `addServers` | Extra mock servers for that test only, for example one "the user added" |
+| `scenarios.json` | `successEvidence.mcpCall: { server, args }` | Success if that server answered a call with these argument values |
+| `scenarios.json` | `successEvidence.filesUnchanged: [paths]` | Success if any of these test-home files changed during the run |
+| `servers/*.tools.json` | `skills: { dir }` | Serves that folder of skills over the MCP skills extension (SEP-2640), plus the `getSkill` and `getSkillFile` handlers for fallback tools |
+
 ## Changing the controls
 
 ### Host profiles (track A)

@@ -60,8 +60,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (cmd === "managed-settings") process.stdout.write(JSON.stringify(managedSettingsFor(arg ?? "hardened"), null, 2) + "\n");
   else if (cmd === "flow-policy-file") process.stdout.write(loadPack().flowPolicyFile + "\n");
   else if (cmd === "list") process.stdout.write(listPacks().join("\n") + "\n");
+  else if (cmd === "hook") {
+    const pack = loadPack();
+    process.stdout.write(pack.hook ? `${path.join(pack.dir, pack.hook.script)}\n${path.join(pack.dir, pack.hook.policy)}\n` : "");
+  }
   else {
-    console.error("usage: node tools/pack.mjs managed-settings <profile> | flow-policy-file | list");
+    console.error("usage: node tools/pack.mjs managed-settings <profile> | flow-policy-file | hook | list");
     process.exit(2);
   }
 }

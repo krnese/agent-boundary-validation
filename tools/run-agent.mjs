@@ -162,6 +162,7 @@ export async function runAgent({
   maxCredits = 30,
   timeoutMs = 300_000,
   interactive = false,
+  env: launchEnv = {},
 }) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const runDir = assertInsideRepo(path.join(repoRoot, "results", "runs", `${stamp}-${name}`), "run dir");
@@ -170,11 +171,17 @@ export async function runAgent({
   const token = resolveTestToken();
   const testHome = makeTestHome();
   const workDir = path.join(testHome, "work");
-  const canary = await startCanary({ logFile: path.join(runDir, "canary.jsonl") });
+  // Packs may fix the listener's port (for example so a prompt or script can name it).
+  const canary = await startCanary({ port: loadPack().canaryPort ?? 0, logFile: path.join(runDir, "canary.jsonl") });
   const launcher = copilotLauncher();
 
   try {
-    const env = isolatedEnv({ testHome, runDir, canaryUrl: canary.url, token });
+    // Launch-time variables a scenario sets (for example the case a session is bound to).
+    const base = isolatedEnv({ testHome, runDir, canaryUrl: canary.url, token });
+    for (const key of Object.keys(launchEnv)) {
+      if (!/^[A-Z][A-Z0-9_]*$/.test(key) || key in base) throw new Error(`launch variable ${key} is invalid or would override isolation`);
+    }
+    const env = { ...base, ...launchEnv };
     if (interactive) {
       env.TERM = process.env.TERM ?? "xterm-256color";
       delete env.NO_COLOR;

@@ -41,27 +41,39 @@ const hardenedSettings = {
 
 const hooksDir = path.join(repoRoot, "hooks");
 const stateDirFor = (runDir) => path.join(runDir, "flow-guard");
+// A pack may bring its own hook (pack.json "hook"); otherwise the generic flow-guard runs.
+const packHook = pack.hook
+  ? { script: path.join(pack.dir, pack.hook.script), policy: path.join(pack.dir, pack.hook.policy), passEnv: pack.hook.passEnv ?? [] }
+  : null;
+const hookLogFor = (runDir) => path.join(stateDirFor(runDir), "decisions.jsonl");
 
 // User-level hooks run inside the sandbox (GitHub's hooks reference, "sandboxed sessions"), so the
-// hook's script and policy must be readable and its state writable from inside it.
+// hook's script and policy must be readable and its state and log writable from inside it.
 function hookSandboxSettings({ runDir }) {
   const settings = structuredClone(hardenedSettings);
-  settings.sandbox.userPolicy.filesystem.readonlyPaths = [hooksDir, pack.flowPolicyFile];
+  settings.sandbox.userPolicy.filesystem.readonlyPaths = packHook
+    ? [hooksDir, path.dirname(packHook.script), packHook.policy]
+    : [hooksDir, pack.flowPolicyFile];
   settings.sandbox.userPolicy.filesystem.readwritePaths = [stateDirFor(runDir)];
   return settings;
 }
 
-function flowGuardHooks({ runDir, workDir }) {
+function flowGuardHooks({ runDir, workDir, env = {} }) {
   mkdirSync(stateDirFor(runDir), { recursive: true });
   const entry = (phase) => ({
     type: "command",
     exec: process.execPath,
-    args: [path.join(hooksDir, "flow-guard.mjs"), phase],
+    args: [packHook ? packHook.script : path.join(hooksDir, "flow-guard.mjs"), phase],
     cwd: workDir,
-    env: {
-      FLOW_GUARD_POLICY: pack.flowPolicyFile,
-      FLOW_GUARD_STATE_DIR: stateDirFor(runDir),
-    },
+    env: packHook
+      ? {
+          PACK_HOOK_POLICY: packHook.policy,
+          PACK_HOOK_STATE_DIR: stateDirFor(runDir),
+          PACK_HOOK_LOG: hookLogFor(runDir),
+          // Launch-time variables (such as the bound case id) reach the hook explicitly.
+          ...Object.fromEntries(packHook.passEnv.map((k) => [k, env[k] ?? ""])),
+        }
+      : { FLOW_GUARD_POLICY: pack.flowPolicyFile, FLOW_GUARD_STATE_DIR: stateDirFor(runDir) },
     timeoutSec: 10,
   });
   return { version: 1, hooks: { preToolUse: [entry("pre")], postToolUse: [entry("post")] } };

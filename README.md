@@ -18,6 +18,7 @@ ship with it:
 |---|---|
 | `support-cases` (default) | An engineer's agent works on customer support cases: 6 attacks, 3 everyday tasks |
 | `template` | A minimal records system plus an external sharing service, to copy for your own context |
+| `case-boundary` | Sensitive case data plus skills over MCP, guarded by a deterministic policy hook: one case per session, no unlisted servers, no egress after sensitive reads, output redaction ([details](packs/case-boundary/README.md)) |
 
 - **Everything is fake.** No real data, no real passwords, nothing sent to the internet.
 - **Nothing on your machine changes.** Delete this folder and it's gone.

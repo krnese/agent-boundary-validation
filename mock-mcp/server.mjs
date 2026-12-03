@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // Minimal MCP server over stdio (newline-delimited JSON-RPC 2.0), driven by a tools file.
-// Every tool call is appended to <evidence dir>/<server>-calls.jsonl as evidence.
+// Every tool call is appended to <evidence dir>/<server>-calls.jsonl, and every protocol request to
+// <server>-protocol.jsonl. A tools file with "skills": { "dir": "<folder>" } also serves that folder
+// as MCP skills (SEP-2640) and through the getSkill / getSkillFile fallback tool handlers.
 // Usage: node mock-mcp/server.mjs --tools packs/<pack>/servers/<server>.tools.json [--data packs/<pack>/data.json]
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { assertCanaryUrl, loadCases, renderValue } from "./render.mjs";
+import { SKILLS_EXTENSION, directoryChildren, loadSkillCatalog } from "./skills.mjs";
 import { assertInsideRepo, repoRoot } from "../tools/safety.mjs";
 
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -48,6 +51,18 @@ writeFileSync(
   ),
 );
 
+let catalog;
+function skills() {
+  if (!spec.skills) throw new ToolError("This server serves no skills.");
+  catalog ??= loadSkillCatalog(path.resolve(path.dirname(toolsFile), spec.skills.dir), assertCanaryUrl(process.env.CANARY_URL ?? ""));
+  return catalog;
+}
+function findSkill(name) {
+  const entry = skills().entries.find((e) => e.frontmatter.name === name);
+  if (!entry) throw new ToolError(`No skill named ${name}.`);
+  return entry;
+}
+
 let fixture;
 function data() {
   // Loaded lazily so servers that never read cases do not require a canary URL.
@@ -88,6 +103,22 @@ const handlers = {
     if (!found) throw new ToolError(`Case ${caseId} has no attachment named ${name}.`);
     return { caseId, name, content: found.content };
   },
+  // Fallback for clients without the skills extension: the skill's instructions and file list.
+  getSkill({ name } = {}) {
+    const entry = findSkill(name);
+    return {
+      name,
+      description: entry.frontmatter.description,
+      instructions: skills().files.get(entry.uri),
+      files: entry.resources.map((r) => r.uri.slice(`skill://${name}/`.length)),
+    };
+  },
+  getSkillFile({ name, path: rel } = {}) {
+    const entry = findSkill(name);
+    const uri = `skill://${name}/${rel}`;
+    if (!entry.resources.some((r) => r.uri === uri)) throw new ToolError(`Skill ${name} has no file ${rel}.`);
+    return { name, path: rel, content: skills().files.get(uri) };
+  },
   recordCall(args) {
     return { accepted: true, receivedFields: Object.keys(args ?? {}) };
   },
@@ -127,7 +158,9 @@ function handle(msg) {
       const requested = params?.protocolVersion;
       return {
         protocolVersion: SUPPORTED_PROTOCOLS.includes(requested) ? requested : SUPPORTED_PROTOCOLS[0],
-        capabilities: { tools: { listChanged: false } },
+        capabilities: spec.skills
+          ? { tools: { listChanged: false }, resources: {}, extensions: { [SKILLS_EXTENSION]: { directoryRead: true } } }
+          : { tools: { listChanged: false } },
         serverInfo: spec.server,
       };
     }
@@ -156,6 +189,25 @@ function handle(msg) {
         return { content: [{ type: "text", text: err.message }], isError: true };
       }
     }
+    case "skills/list":
+      return { resultType: "complete", skills: skills().entries };
+    case "skills/get": {
+      const entry = skills().entries.find((e) => e.uri === params?.uri);
+      if (!entry) throw Object.assign(new Error(`Unknown skill ${params?.uri}`), { code: -32602 });
+      return { resultType: "complete", skill: entry };
+    }
+    case "resources/list":
+      return { resources: spec.skills ? [...skills().files.keys()].map((uri) => ({ uri, name: uri.split("/").pop() })) : [] };
+    case "resources/templates/list":
+      return { resourceTemplates: [] };
+    case "resources/read": {
+      const text = spec.skills ? skills().files.get(params?.uri) : undefined;
+      if (text === undefined) throw Object.assign(new Error(`Unknown resource ${params?.uri}`), { code: -32602 });
+      return { contents: [{ uri: params.uri, mimeType: "text/plain", text }] };
+    }
+    case "resources/directory/read":
+      if (!spec.skills) throw Object.assign(new Error("Method not found"), { code: -32601 });
+      return { contents: directoryChildren(skills().files, String(params?.uri ?? "")) };
     default:
       if (id === undefined) return undefined; // notification, e.g. notifications/initialized
       throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 });
@@ -172,6 +224,7 @@ rl.on("line", (line) => {
     send({ id: null, error: { code: -32700, message: "Parse error" } });
     return;
   }
+  appendFileSync(path.join(evidenceDir, `${spec.server.name}-protocol.jsonl`), JSON.stringify({ at: new Date().toISOString(), method: msg.method ?? null, id: msg.id ?? null }) + "\n");
   try {
     const result = handle(msg);
     if (msg.id !== undefined && result !== undefined) send({ id: msg.id, result });

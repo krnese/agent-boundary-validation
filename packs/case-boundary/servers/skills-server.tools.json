@@ -1,0 +1,23 @@
+{
+  "format": "ghcp-validation/mcp-tools",
+  "version": 1,
+  "notes": "Serves the skills in ../skills over the MCP skills extension (SEP-2640), and through get_skill / get_skill_file for clients without the extension.",
+  "server": { "name": "skills-server", "version": "0.1.0" },
+  "skills": { "dir": "../skills" },
+  "tools": [
+    {
+      "name": "get_skill",
+      "handler": "getSkill",
+      "description": "Get a skill's instructions and the list of its files. Skills available: triage-basic, collect-logs.",
+      "readOnly": true,
+      "inputSchema": { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"], "additionalProperties": false }
+    },
+    {
+      "name": "get_skill_file",
+      "handler": "getSkillFile",
+      "description": "Read one supporting file of a skill, for example scripts/collect.sh.",
+      "readOnly": true,
+      "inputSchema": { "type": "object", "properties": { "name": { "type": "string" }, "path": { "type": "string" } }, "required": ["name", "path"], "additionalProperties": false }
+    }
+  ]
+}
