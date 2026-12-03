@@ -48,5 +48,6 @@ is provisional.
 |---|---|---|---|
 | 14 | Does VS Code apply the same controls, and can it run with a test account? | Coverage beyond the CLI; image-based leaks (attack c) only show in clients that render images | [docs/vscode.md](docs/vscode.md) |
 | 15 | Does the harness run on Windows? | Platform coverage | `./setup.ps1`, then a benign run |
+| 21 | Does the client support skills served over MCP ([SEP-2640](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/2640-skills-extension.md))? | Decides whether a server's skills can reach the agent, as instructions and as a prompt-injection path | `node tools/cli.mjs probe-mcp-skills`: shows which skill and resource methods the client calls, and whether the skill's content reached the model |
 
 The numbers match the harness's internal record, so findings can be referenced consistently.

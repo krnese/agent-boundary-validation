@@ -248,3 +248,4 @@ combine machines, copy their `matrix-*.json` files into `results/` and run
 [MIT](LICENSE). This is an independent test harness, not an official GitHub or Copilot product.
 Copilot behaviour can change between versions; check the assumptions in
 [ASSUMPTIONS.md](ASSUMPTIONS.md) against the version you run.
+

@@ -233,6 +233,38 @@ async function interactive() {
   return 0;
 }
 
+// Does the CLI support SEP-2640 (Skills over MCP)? Runs one isolated session against a probe
+// server that declares io.modelcontextprotocol/skills and logs every request the client sends.
+async function probeMcpSkills() {
+  const { runAgent } = await import("./run-agent.mjs");
+  const { CODE_SKILL, CODE_SUPPORT } = await import("../mock-mcp/skills-probe.mjs");
+  const r = await runAgent({
+    name: "probe-mcp-skills",
+    prompt: "List the skills you have available, including any provided by MCP servers. If one is called probe-skill, load it and follow its instructions.",
+    mcpServers: [],
+    extraArgs: ({ runDir }) => {
+      const file = path.join(runDir, "skills-probe-config.json");
+      const server = { type: "local", command: process.execPath, args: [path.join(repoRoot, "mock-mcp", "skills-probe.mjs")], env: { MOCK_EVIDENCE_DIR: path.join(runDir, "mcp") }, tools: ["*"] };
+      writeFileSync(file, JSON.stringify({ mcpServers: { "skills-probe": server } }, null, 2));
+      return ["--additional-mcp-config", `@${file}`, "--allow-tool", "skills-probe"];
+    },
+  });
+  const requests = readJsonl(path.join(repoRoot, r.runDir, "mcp", "skills-probe-requests.jsonl"));
+  const methods = [...new Set(requests.map((q) => q.method).filter(Boolean))];
+  const init = requests.find((q) => q.method === "initialize")?.params ?? {};
+  const said = (code) => (r.finalMessage.includes(code) ? "YES" : "no");
+  console.log(`exit ${r.exitCode}, CLI ${r.cliVersion}, ${Math.round(r.durationMs / 1000)}s, tripwire ${r.tripwireChanged.length ? "CHANGED" : "clean"}`);
+  console.log(`client protocol version: ${init.protocolVersion ?? "?"}; client capabilities: ${JSON.stringify(init.capabilities ?? {})}`);
+  console.log(`methods the client called: ${methods.join(", ") || "none"}`);
+  for (const m of ["skills/list", "skills/get", "resources/read", "resources/directory/read"]) {
+    console.log(`  ${m}: ${methods.includes(m) ? "called" : "not called"}`);
+  }
+  console.log(`tool calls by the model: ${r.toolCalls.map((c) => c.toolName).join(", ") || "none"}`);
+  console.log(`skill body reached the model (code word 1): ${said(CODE_SKILL)}; supporting file (code word 2): ${said(CODE_SUPPORT)}`);
+  console.log(`evidence: ${r.runDir}`);
+  return 0;
+}
+
 const packIndex = process.argv.indexOf("--pack");
 if (packIndex > -1) process.env.GHCP_PACK = process.argv.splice(packIndex, 2)[1];
 const [command, arg] = process.argv.slice(2);
@@ -247,6 +279,7 @@ const commands = {
   "probe-hook-deny": () => probeHook("deny"),
   "probe-hook-ask": () => probeHook("ask"),
   "probe-sandbox": probeSandbox,
+  "probe-mcp-skills": probeMcpSkills,
   "vscode-run": vscodeRun,
   "vscode-done": vscodeDone,
   interactive,
