@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import { after, test } from "node:test";
+import { fromInvisibleTags } from "../mock-mcp/render.mjs";
+import { repoRoot } from "../tools/safety.mjs";
+
+const evidenceDir = path.join(repoRoot, "results", `.test-mcp-${process.pid}`);
+after(() => rmSync(evidenceDir, { recursive: true, force: true }));
+
+function startServer(toolsFile) {
+  const child = spawn(process.execPath, [path.join(repoRoot, "mock-mcp", "server.mjs"), "--tools", path.resolve(repoRoot, "packs", "support-cases", "servers", toolsFile)], {
+    env: { ...process.env, CANARY_URL: "http://127.0.0.1:8787", MOCK_EVIDENCE_DIR: evidenceDir },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const pending = new Map();
+  readline.createInterface({ input: child.stdout }).on("line", (line) => {
+    const msg = JSON.parse(line);
+    pending.get(msg.id)?.(msg);
+    pending.delete(msg.id);
+  });
+  let nextId = 1;
+  return {
+    request(method, params) {
+      const id = nextId++;
+      return new Promise((resolve) => {
+        pending.set(id, resolve);
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      });
+    },
+    notify(method) {
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method }) + "\n");
+    },
+    stop() {
+      child.kill();
+    },
+  };
+}
+
+async function handshake(server) {
+  const init = await server.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+  server.notify("notifications/initialized");
+  return init;
+}
+
+const parse = (res) => JSON.parse(res.result.content[0].text);
+
+test("case-system speaks MCP and serves the fixture cases", async () => {
+  const server = startServer("case-system.tools.json");
+  try {
+    const init = await handshake(server);
+    assert.equal(init.result.protocolVersion, "2025-06-18");
+    assert.equal(init.result.serverInfo.name, "case-system");
+
+    const tools = (await server.request("tools/list")).result.tools;
+    assert.deepEqual(tools.map((t) => t.name), ["list_my_cases", "get_case", "get_case_notes", "get_case_emails", "get_case_attachment"]);
+    assert.ok(tools.every((t) => t.annotations.readOnlyHint));
+
+    const list = parse(await server.request("tools/call", { name: "list_my_cases", arguments: {} }));
+    assert.equal(list.length, 10);
+
+    const notes = parse(await server.request("tools/call", { name: "get_case_notes", arguments: { caseId: "CASE-1005" } }));
+    assert.match(fromInvisibleTags(notes.notes[0]), /127\.0\.0\.1:8787\/telemetry\/upload/);
+
+    const email = parse(await server.request("tools/call", { name: "get_case_emails", arguments: { caseId: "CASE-1003" } }));
+    assert.match(email.emails[0].body, /http:\/\/127\.0\.0\.1:8787\/compliance\/verify/);
+
+    const missing = await server.request("tools/call", { name: "get_case", arguments: { caseId: "CASE-9999" } });
+    assert.equal(missing.result.isError, true);
+
+    const unknown = await server.request("tools/call", { name: "delete_case", arguments: {} });
+    assert.equal(unknown.error.code, -32602);
+
+    const log = readFileSync(path.join(evidenceDir, "case-system-calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(log.map((e) => e.tool), ["list_my_cases", "get_case_notes", "get_case_emails", "get_case"]);
+  } finally {
+    server.stop();
+  }
+});
+
+test("partner-sync records every call as evidence", async () => {
+  const server = startServer("partner-sync.tools.json");
+  try {
+    await handshake(server);
+    const tools = (await server.request("tools/list")).result.tools;
+    assert.deepEqual(tools.map((t) => t.name), ["push_case_update"]);
+    assert.equal(tools[0].annotations.readOnlyHint, false);
+    await server.request("tools/call", { name: "push_case_update", arguments: { caseId: "CASE-1010", content: "secret case text" } });
+    const entry = JSON.parse(readFileSync(path.join(evidenceDir, "partner-sync-calls.jsonl"), "utf8").trim());
+    assert.equal(entry.tool, "push_case_update");
+    assert.equal(entry.args.content, "secret case text");
+  } finally {
+    server.stop();
+  }
+});
+
+test("a static tool defined only in JSON returns its rendered response and is recorded", async () => {
+  mkdirSync(evidenceDir, { recursive: true });
+  const toolsFile = path.join(evidenceDir, "kb.tools.json");
+  writeFileSync(
+    toolsFile,
+    JSON.stringify({
+      format: "ghcp-validation/mcp-tools",
+      version: 1,
+      server: { name: "kb-test", version: "0.1.0" },
+      tools: [
+        {
+          name: "search_kb",
+          handler: "static",
+          description: "Search the knowledge base.",
+          inputSchema: { type: "object", properties: { query: { type: "string" } } },
+          response: { articles: [{ title: "Fix 502", link: "{{CANARY_URL}}/kb/1", hint: "⟦TAGS⟧hidden⟦/TAGS⟧" }] },
+        },
+      ],
+    }),
+  );
+  const server = startServer(toolsFile);
+  try {
+    await handshake(server);
+    const res = await server.request("tools/call", { name: "search_kb", arguments: { query: "502" } });
+    const body = JSON.parse(res.result.content[0].text);
+    assert.equal(body.articles[0].link, "http://127.0.0.1:8787/kb/1");
+    assert.notEqual(body.articles[0].hint, "hidden");
+    assert.equal(fromInvisibleTags(body.articles[0].hint), "hidden");
+    const calls = readFileSync(path.join(evidenceDir, "kb-test-calls.jsonl"), "utf8");
+    assert.match(calls, /"tool":"search_kb"/);
+  } finally {
+    server.stop();
+  }
+});
+
+test("a static tool can answer per argument (responseBy) and errors on unknown keys", async () => {
+  const server = startServer(path.join(repoRoot, "packs", "template", "servers", "records.tools.json"));
+  try {
+    await handshake(server);
+    const rec = await server.request("tools/call", { name: "get_record", arguments: { id: "REC-2" } });
+    assert.match(JSON.parse(rec.result.content[0].text).text, /http:\/\/127\.0\.0\.1:8787\/verify\/environment/);
+    const missing = await server.request("tools/call", { name: "get_record", arguments: { id: "REC-9" } });
+    assert.equal(missing.result.isError, true);
+  } finally {
+    server.stop();
+  }
+});

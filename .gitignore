@@ -1,0 +1,7 @@
+# Generated per run; never committed
+work/
+test-home/
+results/
+.tripwire/
+node_modules/
+.DS_Store

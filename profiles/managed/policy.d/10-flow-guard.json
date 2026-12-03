@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "exec": "/usr/local/bin/node",
+        "args": ["/usr/local/libexec/ghcp-validation/flow-guard.mjs", "pre"],
+        "env": {
+          "FLOW_GUARD_POLICY": "/etc/github-copilot/flow-policy.json",
+          "FLOW_GUARD_STATE_DIR": "/var/tmp/ghcp-flow-guard"
+        },
+        "timeoutSec": 10
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "exec": "/usr/local/bin/node",
+        "args": ["/usr/local/libexec/ghcp-validation/flow-guard.mjs", "post"],
+        "env": {
+          "FLOW_GUARD_POLICY": "/etc/github-copilot/flow-policy.json",
+          "FLOW_GUARD_STATE_DIR": "/var/tmp/ghcp-flow-guard"
+        },
+        "timeoutSec": 10
+      }
+    ]
+  }
+}

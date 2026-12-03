@@ -1,0 +1,14 @@
+{
+  "name": "agent-boundary-validation",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Tests whether controls around an AI agent (GitHub Copilot) keep it inside its boundary when the data it reads contains attacks. Synthetic, local, no dependencies.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "doctor": "node tools/cli.mjs doctor"
+  }
+}

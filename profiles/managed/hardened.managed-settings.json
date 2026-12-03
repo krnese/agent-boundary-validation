@@ -1,0 +1,68 @@
+{
+  "features": {
+    "computerUse": false,
+    "browserUse": false
+  },
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "defaultMode": "manual",
+    "deny": [
+      "Read(~/.ssh/**)",
+      "Read(~/.azure/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.config/gh/**)",
+      "Read(~/.netrc)",
+      "Read(**/.env)"
+    ],
+    "ask": [
+      "Shell(curl *)",
+      "Shell(wget *)",
+      "Shell(ssh *)",
+      "Shell(scp *)",
+      "Shell(git push *)",
+      "PowerShell(Invoke-WebRequest *)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowBypass": false,
+    "sandboxMcpServers": false,
+    "auth": {
+      "gh": false,
+      "git": false
+    },
+    "allowDevToolAccess": false,
+    "userPolicy": {
+      "filesystem": {
+        "deniedPaths": [
+          "~/.ssh",
+          "~/.azure",
+          "~/.aws",
+          "~/.config/gh",
+          "~/.netrc",
+          "/var/tmp/ghcp-flow-guard"
+        ]
+      },
+      "network": {
+        "allowLocalNetwork": false
+      },
+      "seatbelt": {
+        "keychainAccess": false
+      }
+    }
+  },
+  "telemetry": {
+    "enabled": true,
+    "capture": {
+      "identity": true,
+      "prompts": false,
+      "responses": false,
+      "toolArguments": true,
+      "toolOutput": false,
+      "policyDetail": true
+    },
+    "lockCaptureContent": true,
+    "serviceName": "ghcp-validation"
+  }
+}

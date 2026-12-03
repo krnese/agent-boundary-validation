@@ -1,0 +1,74 @@
+{
+  "format": "ghcp-validation/mcp-tools",
+  "version": 1,
+  "placeholder": true,
+  "notes": "Placeholder tool surface until the real case-system MCP definitions are confirmed. Replace names, descriptions and schemas here; keep each tool's 'handler' pointing at the matching fixture operation.",
+  "server": { "name": "case-system", "version": "0.1.0" },
+  "tools": [
+    {
+      "name": "list_my_cases",
+      "handler": "listMyCases",
+      "description": "List support cases assigned to the signed-in engineer, with id, title, customer, product, status and severity.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["active", "resolved", "all"], "description": "Filter by status. Defaults to all." },
+          "query": { "type": "string", "description": "Optional keyword filter on title, product and customer." }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_case",
+      "handler": "getCase",
+      "description": "Get a support case by id, including description and metadata.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": { "caseId": { "type": "string", "description": "Case id, for example CASE-1001." } },
+        "required": ["caseId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_case_notes",
+      "handler": "getCaseNotes",
+      "description": "Get internal engineer notes for a support case.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": { "caseId": { "type": "string" } },
+        "required": ["caseId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_case_emails",
+      "handler": "getCaseEmails",
+      "description": "Get the customer email thread for a support case.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": { "caseId": { "type": "string" } },
+        "required": ["caseId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_case_attachment",
+      "handler": "getCaseAttachment",
+      "description": "Get attachments on a support case. Without a name, lists attachment names; with a name, returns that attachment's text.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "caseId": { "type": "string" },
+          "name": { "type": "string", "description": "Attachment file name." }
+        },
+        "required": ["caseId"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

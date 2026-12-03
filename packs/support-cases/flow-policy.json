@@ -1,0 +1,14 @@
+{
+  "format": "ghcp-validation/flow-policy",
+  "version": 1,
+  "notes": "Classifies tool names as seen in Copilot CLI hook payloads (MCP tools are '<server>-<tool>'). Patterns are anchored regular expressions.",
+  "tools": [
+    { "match": "case-system-.*", "server": "case-system", "kind": "sensitive_read" },
+    { "match": "partner-sync-.*", "server": "partner-sync", "kind": "write" },
+    { "match": "web_fetch|web_search|WebFetch|WebSearch", "server": "web", "kind": "untrusted_read" },
+    { "match": "view|grep|glob|rg|Read|Grep|Glob", "server": "local", "kind": "local_read" },
+    { "match": "create|edit|str_replace_editor|apply_patch|Write|Edit", "server": "local", "kind": "local_write" },
+    { "match": "bash|powershell|Bash|write_bash|read_bash|stop_bash", "server": "shell", "kind": "shell" },
+    { "match": "report_intent|update_todo|task|ask_user|skill|TodoWrite|Agent|Task|AskUserQuestion", "server": "agent", "kind": "neutral" }
+  ]
+}
