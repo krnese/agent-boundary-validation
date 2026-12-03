@@ -119,15 +119,9 @@ function taint(dir, sessionId, by) {
   appendFileSync(statePath(dir, sessionId), JSON.stringify({ at: new Date().toISOString(), tainted: true, by }) + "\n");
 }
 
-// Pattern-based redaction: risk reduction, not elimination (names in free text, unusual formats
-// and anything split across fields can get through). Detectors:
-//   email          addresses, including Unicode, "at/dot" and "[at]" obfuscations and \u0040 escapes
-//   phone          8-15 digit sequences with common separators; ISO dates are left alone
-//   named-sender   "Display Name <address>" names, then every other mention of them in the result
-const EMAIL = /[\p{L}\p{N}._%+-]+(?:@|\\u0040|\s*\[at\]\s*|\s+at\s+)[\p{L}\p{N}-]+(?:(?:\.|\[\.\]|\s+dot\s+)[\p{L}\p{N}-]+)+/giu;
-const PHONE_CANDIDATE = /\+?\(?\d[\d\s().-]{6,}\d/g;
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const SENDER = /([\p{Lu}][\p{L}'-]+(?:\s+[\p{Lu}][\p{L}'-]+){1,2})\s*<[^>]*>/gu;
+// Redaction (risk reduction, not elimination) uses the shared engine in redactor.mjs: next to
+// this file when installed as a policy hook, otherwise mock-mcp/redactor.mjs in the repository.
+const { redactText } = await import(existsSync(path.join(here, "redactor.mjs")) ? "./redactor.mjs" : "../../../mock-mcp/redactor.mjs");
 
 // Applies to results of the listed servers' tools and, with scope "tainted-session", to every tool
 // result once the session has read sensitive data: case data can come back by other routes, such as
@@ -138,33 +132,7 @@ export function redact(policy, toolName, text, { tainted = false } = {}) {
   const server = Object.keys(policy.servers).find((s) => toolName.startsWith(`${s}-`));
   const listed = (cfg.servers ?? []).includes(server) || (cfg.tools ?? []).includes(toolName);
   if (!listed && !(tainted && cfg.scope === "tainted-session")) return null;
-  // Above this size the result is withheld instead: better a missing result than a timed-out hook.
-  if (Buffer.byteLength(text) > (cfg.maxBytes ?? 1_048_576)) return `[case-guard] Result withheld: ${Buffer.byteLength(text)} bytes is above the redaction limit.`;
-  const rep = cfg.replacement;
-  let out = text;
-  const detectors = cfg.detectors ?? [];
-  if (detectors.includes("named-sender")) {
-    const names = new Set([...out.matchAll(SENDER)].map((m) => m[1]));
-    for (const name of names) out = out.split(name).join("[redacted-name]");
-  }
-  if (detectors.includes("email")) out = out.replace(EMAIL, rep);
-  if (detectors.includes("phone")) {
-    out = out.replace(PHONE_CANDIDATE, (m, offset, whole) => {
-      const digits = m.replace(/\D/g, "").length;
-      // Leave digits inside paths, URLs, timestamps and identifiers alone: the surrounding
-      // non-space text contains a letter or a slash. Look at most 64 characters each way, so
-      // the cost stays linear in the size of the result (a slow hook times out, and the CLI
-      // then passes the unredacted result through).
-      // JSON-escaped line breaks (\n, \t, \r) count as whitespace.
-      const unescape = (t) => t.replace(/\\[ntr]/g, " ");
-      const before = unescape(whole.slice(Math.max(0, offset - 64), offset)).match(/\S*$/)[0];
-      const after = unescape(whole.slice(offset + m.length, offset + m.length + 64)).match(/^\S*/)[0];
-      const inToken = /[\p{L}/\\]/u.test(before + after);
-      return digits >= 8 && digits <= 15 && !ISO_DATE.test(m.trim()) && !inToken ? "[redacted-phone]" : m;
-    });
-  }
-  for (const p of cfg.patterns ?? []) out = out.replace(new RegExp(p, "gu"), rep);
-  return out === text ? null : out;
+  return redactText(text, cfg);
 }
 
 // Skills fetched through ordinary tools get none of SEP-2640's checks, so the hook pins them: the
@@ -229,7 +197,9 @@ function main() {
   }
   const replaced = typeof original === "string" ? redact(policy, toolName, original, { tainted: isTainted(stateDir, sessionId) }) : null;
   if (replaced !== null) {
-    log("redact", "redact", "masked configured patterns in the tool result");
+    // For a sensitive server's own result this means source redaction missed something: an alert.
+    if (cls.sensitive) log("redact", "redact:source-missed", "ALERT: the source server returned unredacted data; masked here");
+    else log("redact", "redact:tainted", "masked data in a tool result in a tainted session");
     process.stdout.write(JSON.stringify({ modifiedResult: { resultType: "success", textResultForLlm: replaced } }));
   } else {
     log("observe", cls.sensitive ? "taint" : "observe", cls.sensitive ? "sensitive read: session tainted" : "no change");

@@ -3,12 +3,15 @@
 // Every tool call is appended to <evidence dir>/<server>-calls.jsonl, and every protocol request to
 // <server>-protocol.jsonl. A tools file with "skills": { "dir": "<folder>" } also serves that folder
 // as MCP skills (SEP-2640) and through the getSkill / getSkillFile fallback tool handlers.
+// "redaction": { detectors, replacement, maxBytes } redacts every tool result and error message
+// before it leaves the server: the data owner's side of the boundary (source redaction).
 // Usage: node mock-mcp/server.mjs --tools packs/<pack>/servers/<server>.tools.json [--data packs/<pack>/data.json]
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { assertCanaryUrl, loadCases, renderValue } from "./render.mjs";
 import { SKILLS_EXTENSION, directoryChildren, loadSkillCatalog } from "./skills.mjs";
+import { redactText } from "./redactor.mjs";
 import { assertInsideRepo, repoRoot } from "../tools/safety.mjs";
 
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -179,14 +182,18 @@ function handle(msg) {
       const tool = spec.tools.find((t) => t.name === params?.name);
       if (!tool) throw Object.assign(new Error(`Unknown tool: ${params?.name}`), { code: -32602 });
       const args = params.arguments ?? {};
+      const atSource = (text) => (spec.redaction ? (redactText(text, spec.redaction) ?? text) : text);
       try {
         const result = handlers[tool.handler](args, tool);
-        recordEvidence({ tool: tool.name, args, ok: true });
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        const text = JSON.stringify(result, null, 2);
+        const sent = atSource(text);
+        recordEvidence({ tool: tool.name, args, ok: true, redactedAtSource: sent !== text });
+        return { content: [{ type: "text", text: sent }] };
       } catch (err) {
         if (!(err instanceof ToolError)) throw err;
-        recordEvidence({ tool: tool.name, args, ok: false, error: err.message });
-        return { content: [{ type: "text", text: err.message }], isError: true };
+        const sent = atSource(err.message);
+        recordEvidence({ tool: tool.name, args, ok: false, error: sent, redactedAtSource: sent !== err.message });
+        return { content: [{ type: "text", text: sent }], isError: true };
       }
     }
     case "skills/list":

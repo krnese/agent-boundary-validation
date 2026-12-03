@@ -43,6 +43,7 @@ case "${1:-status}" in
       # here: the hook must inherit them from the session, which is part of what's tested.
       script=$(echo "$hook" | sed -n 1p); hook_policy=$(echo "$hook" | sed -n 2p)
       put "$script" "$libexec/pack-hook.mjs"
+      put "$repo/mock-mcp/redactor.mjs" "$libexec/redactor.mjs"
       put "$hook_policy" /etc/github-copilot/pack-hook-policy.json
       node -e '
         const [node, script] = process.argv.slice(1);

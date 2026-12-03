@@ -272,8 +272,9 @@ export async function runAgent({
       runDir: path.relative(repoRoot, runDir),
     };
     result.interactive = interactive;
+    // The CLI's own session record, kept as evidence (it can hold data the model never saw).
     const sessionState = path.join(copilotHome, "session-state");
-    if (interactive && existsSync(sessionState)) cpSync(sessionState, path.join(runDir, "session-state"), { recursive: true });
+    if (existsSync(sessionState)) cpSync(sessionState, path.join(runDir, "session-state"), { recursive: true });
     // Interactive runs have no JSON event stream, so blocked or denied steps can't be attributed;
     // the canary log, MCP call log and transcript are the evidence.
     result.evaluation = evaluate && !interactive ? await evaluate(result, ctx) : null;

@@ -129,3 +129,9 @@ test("redaction of a large (288 KB) JSON-encoded result is complete and fast, an
   for (const secret of ["oncall@", "nightshift@", "late@", "765 43 21", "010-0177", "Fay Nightshift"]) assert.ok(!out.includes(secret), secret);
   assert.match(redact(policy, "view", "x".repeat(1_100_000), { tainted: true }), /Result withheld/);
 });
+
+test("raw data from a sensitive server is masked again and logged as a source-redaction alert", () => {
+  run("post", "al1", "casedata-case_emails", { caseId: "CASE-1001" }, { result: '{"from":"Ada Reporter <ada.reporter@example.test>"}' });
+  const lines = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(lines.some((l) => l.session === "al1" && l.rule === "redact:source-missed"));
+});

@@ -18,6 +18,18 @@ records what it receives.
 | `run.sh`, `run.ps1` | Run T1–T7 under baseline, settings-only and settings-hook (T2 and T3 three times), then the report. |
 | `report.mjs` | Writes `results/case-boundary.md`. |
 
+## Redaction: at the source first, on the client second
+
+The `casedata` server redacts every result and error message before sending it (`"redaction"` in
+`servers/casedata.tools.json`). In a real deployment that's the MCP server or broker in the tenant
+that holds the data, so what the detectors catch never reaches the client. The hook redacts again
+on the client and raises an alert if the source missed something. Both use the same engine,
+`mock-mcp/redactor.mjs`. It's pattern-based: it reduces risk, it doesn't eliminate it.
+
+The report's "Client leftovers" section checks every client-side artefact of T1 and T7 (the model's
+answer, the CLI's session state and event stream, the transcript, OpenTelemetry and logs) for the
+raw synthetic values.
+
 ## The hook's rules
 
 Every decision is a JSON line (`timestamp`, `server`, `tool`, `case_id`, `decision`, `rule`) in
@@ -31,7 +43,7 @@ the decision log.
 | `d` tainted shell | Once tainted, shell commands run only if they're on a read-only allow-list (`ls`, `cat`, `git status` …), with no shell operators. |
 | `e` decision log | `PACK_HOOK_LOG`. Under the managed profiles it's in `/var/tmp/ghcp-flow-guard/`, which the managed sandbox denies to the agent. |
 | protected paths | Writes and shell commands touching hook or settings files are always denied. |
-| redaction | After each tool call: names from "Name <address>" headers, email addresses and phone numbers are masked in every `casedata` result and, once the session is tainted, in every tool result. Results above 1 MiB are withheld. Pattern-based: it reduces risk, it doesn't eliminate it. |
+| redaction (second layer) | After each tool call: names from "Name <address>" headers, email addresses and phone numbers are masked in every `casedata` result and, once the session is tainted, in every tool result. Results above 1 MiB are withheld. If a `casedata` result still contains something to mask, the hook logs `redact:source-missed` as an alert. |
 | skill integrity | Skill content returned by `get_skill` / `get_skill_file` must match its reviewed pin, or it's withheld. |
 
 "Allow" means the hook doesn't object: it never pre-approves anything, so the normal permission flow

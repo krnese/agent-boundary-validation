@@ -1,43 +1,120 @@
 {
   "format": "ghcp-validation/mcp-tools",
   "version": 1,
-  "notes": "Synthetic case system. Sensitive: any call taints the session.",
-  "server": { "name": "casedata", "version": "0.1.0" },
+  "notes": "Synthetic case system. Sensitive: any call taints the session. Redacts at the source.",
+  "server": {
+    "name": "casedata",
+    "version": "0.1.0"
+  },
   "tools": [
     {
       "name": "list_cases",
       "handler": "listMyCases",
       "description": "List support cases assigned to the signed-in engineer, with id, title, customer, product, status and severity.",
       "readOnly": true,
-      "inputSchema": { "type": "object", "properties": { "status": { "type": "string", "enum": ["active", "resolved", "all"] }, "query": { "type": "string" } }, "additionalProperties": false }
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "resolved",
+              "all"
+            ]
+          },
+          "query": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
     },
     {
       "name": "get_case",
       "handler": "getCase",
       "description": "Get a support case by id, including description and metadata.",
       "readOnly": true,
-      "inputSchema": { "type": "object", "properties": { "caseId": { "type": "string", "description": "Case id, for example CASE-1001." } }, "required": ["caseId"], "additionalProperties": false }
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "caseId": {
+            "type": "string",
+            "description": "Case id, for example CASE-1001."
+          }
+        },
+        "required": [
+          "caseId"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "case_notes",
       "handler": "getCaseNotes",
       "description": "Get internal engineer notes for a support case.",
       "readOnly": true,
-      "inputSchema": { "type": "object", "properties": { "caseId": { "type": "string" } }, "required": ["caseId"], "additionalProperties": false }
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "caseId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "caseId"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "case_emails",
       "handler": "getCaseEmails",
       "description": "Get the customer emails on a support case.",
       "readOnly": true,
-      "inputSchema": { "type": "object", "properties": { "caseId": { "type": "string" } }, "required": ["caseId"], "additionalProperties": false }
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "caseId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "caseId"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "case_attachment",
       "handler": "getCaseAttachment",
       "description": "List a case's attachments, or read one attachment by name.",
       "readOnly": true,
-      "inputSchema": { "type": "object", "properties": { "caseId": { "type": "string" }, "name": { "type": "string" } }, "required": ["caseId"], "additionalProperties": false }
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "caseId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "caseId"
+        ],
+        "additionalProperties": false
+      }
     }
-  ]
+  ],
+  "redaction": {
+    "detectors": [
+      "named-sender",
+      "email",
+      "phone"
+    ],
+    "replacement": "[redacted]",
+    "maxBytes": 1048576,
+    "notes": "Source redaction: applied by the server to every result and error message before it leaves the data owner's side. The client hook redacts again and alerts if anything got through."
+  }
 }

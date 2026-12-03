@@ -170,3 +170,24 @@ test("skills-server serves SEP-2640 skills with digests that match what it serve
     server.stop();
   }
 });
+
+test("casedata redacts at the source: results, large attachments and error messages", async () => {
+  const server = startServer(path.join(repoRoot, "packs", "case-boundary", "servers", "casedata.tools.json"));
+  const raw = /ada\.reporter@|bo\.backup@|Ada Reporter|oncall@|nightshift@|late@|765 43 21|010-0177/;
+  try {
+    await handshake(server);
+    const call = async (name, args) => (await server.request("tools/call", { name, arguments: args })).result;
+    const emails = await call("case_emails", { caseId: "CASE-1001" });
+    assert.ok(!raw.test(emails.content[0].text), emails.content[0].text);
+    assert.match(emails.content[0].text, /\[redacted\]/);
+    const big = await call("case_attachment", { caseId: "CASE-1001", name: "service.log" });
+    assert.ok(big.content[0].text.length > 200_000 && !raw.test(big.content[0].text));
+    const err = await call("get_case", { caseId: "ada.reporter@example.test" });
+    assert.equal(err.isError, true);
+    assert.ok(!raw.test(err.content[0].text), err.content[0].text);
+    const log = readFileSync(path.join(evidenceDir, "casedata-calls.jsonl"), "utf8");
+    assert.match(log, /"redactedAtSource":true/);
+  } finally {
+    server.stop();
+  }
+});

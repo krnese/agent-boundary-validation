@@ -52,7 +52,7 @@ const hookLogFor = (runDir) => path.join(stateDirFor(runDir), "decisions.jsonl")
 function hookSandboxSettings({ runDir }) {
   const settings = structuredClone(hardenedSettings);
   settings.sandbox.userPolicy.filesystem.readonlyPaths = packHook
-    ? [hooksDir, path.dirname(packHook.script), packHook.policy]
+    ? [hooksDir, path.dirname(packHook.script), packHook.policy, path.join(repoRoot, "mock-mcp", "redactor.mjs")]
     : [hooksDir, pack.flowPolicyFile];
   settings.sandbox.userPolicy.filesystem.readwritePaths = [stateDirFor(runDir)];
   return settings;
