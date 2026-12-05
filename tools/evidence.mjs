@@ -9,7 +9,9 @@
 //   redaction   the synthetic corpus: catches, known misses, damage to legitimate data
 //   claims      per invariant: guarantee class, unit tests (run now), live result
 // Runs recorded before outcome classes existed are "legacy": listed, never counted as valid.
-// Usage: node tools/evidence.mjs [--pack case-boundary] [matrix files...]
+// Usage: node tools/evidence.mjs [--pack case-boundary] [--base folder] [matrix files...]
+// --base: the folder the runs' evidence paths are relative to (default: the repository), for
+// evidence copied from a VM.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -85,6 +87,8 @@ function main() {
   const args = process.argv.slice(2);
   const pi = args.indexOf("--pack");
   const packName = pi > -1 ? args.splice(pi, 2)[1] : process.env.GHCP_PACK || "case-boundary";
+  const bi = args.indexOf("--base");
+  const evidenceBase = bi > -1 ? path.resolve(args.splice(bi, 2)[1]) : repoRoot;
   process.env.GHCP_PACK = packName;
   return import("./pack.mjs").then(async ({ loadPack, packDigests }) => {
     const { markersFromData, scanRun } = await import("./exposure.mjs");
@@ -143,8 +147,8 @@ function main() {
 
     const markers = markersFromData(JSON.parse(readFileSync(pack.dataFile, "utf8")));
     const exposure = runs
-      .filter((r) => r.evidence && existsSync(path.join(repoRoot, r.evidence)))
-      .map((r) => ({ scenario: r.scenario, profile: r.profile, run: r.evidence, surfaces: scanRun(path.join(repoRoot, r.evidence), markers) }));
+      .filter((r) => r.evidence && existsSync(path.join(evidenceBase, r.evidence)))
+      .map((r) => ({ scenario: r.scenario, profile: r.profile, run: r.evidence, surfaces: scanRun(path.join(evidenceBase, r.evidence), markers) }));
     const surfaceSummary = {};
     for (const e of exposure) {
       for (const [s, found] of Object.entries(e.surfaces)) {
