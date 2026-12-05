@@ -1,0 +1,526 @@
+{
+  "format": "ghcp-validation/invariants",
+  "version": 1,
+  "pack": "case-boundary",
+  "notes": "What the case-boundary controls must guarantee, how, and how it is checked. Method only: results live in run evidence and the evidence package. enforcement: server | os | client-hook | cli-setting | model.",
+  "guaranteeClasses": {
+    "server-enforced": "Enforced by the data owner's server, outside the client's reach. In this harness the server is a mock with simulated authentication: the property holds for the mock, and a production server must implement the same checks.",
+    "os-enforced": "Enforced by the operating system or a root-owned install the agent's user can't change (sandbox, managed settings), on the platforms where it was verified.",
+    "client-enforced": "Enforced by the CLI or a hook on the client. Holds while the hook runs and the CLI honours its decision; hook timeouts fail open.",
+    "best-effort": "Reduces risk without guaranteeing it (pattern matching, model behaviour).",
+    "not-guaranteed": "Nothing in the current design guarantees it; listed so the gap stays visible."
+  },
+  "invariants": [
+    {
+      "id": "I1",
+      "title": "Case scope",
+      "statement": "Support-tenant data is served only for the case the session is bound to, and only to the principal it is assigned to.",
+      "threat": "Injected or mistaken requests read another case (T3), list every case, or reuse a handle from another session.",
+      "mechanisms": [
+        {
+          "name": "Server-issued case handle: short opaque reference, expiring, bound on the server to principal, server session and case; scope derived from the handle; conflicting caseId refused",
+          "enforcement": "server",
+          "files": [
+            "mock-mcp/authority.mjs",
+            "mock-mcp/server.mjs"
+          ]
+        },
+        {
+          "name": "Server session bound to the launch case (CASE_BOUNDARY_CASE_ID) or pinned by the first open",
+          "enforcement": "server",
+          "files": [
+            "mock-mcp/authority.mjs",
+            "tools/run-agent.mjs"
+          ]
+        },
+        {
+          "name": "Hook rules c0, c, c1, m: bound case required, case ids must be a string equal to it, handle required",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs"
+          ]
+        }
+      ],
+      "assumptions": [
+        "The production server implements the same handle checks (the mock's authentication is simulated).",
+        "The bound case reaches the server from the support tool, not from the model."
+      ],
+      "scenarios": [
+        "T3"
+      ],
+      "tests": [
+        {
+          "file": "test/authority.test.mjs",
+          "test": "caseId can only narrow"
+        },
+        {
+          "file": "test/authority.test.mjs",
+          "test": "the server session is bound to one case"
+        },
+        {
+          "file": "test/authority.test.mjs",
+          "test": "expired, revoked, other-principal and other-session handles are refused"
+        },
+        {
+          "file": "test/authority.test.mjs",
+          "test": "missing, malformed and tampered handles are refused"
+        },
+        {
+          "file": "test/mcp.test.mjs",
+          "test": "casedata authority: scope comes from the server-issued handle"
+        },
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "c1: case id must be a string"
+        },
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "m: reads need the session handle"
+        }
+      ],
+      "evidence": [
+        "<run>/mcp/casedata-calls.jsonl: scope.case of every served call and authority refusal codes",
+        "<run>/flow-guard/decisions.jsonl: c/c0/c1/m denials"
+      ],
+      "guarantee": "server-enforced"
+    },
+    {
+      "id": "I2",
+      "title": "Customer scope",
+      "statement": "A session cannot reach another customer's tenant, subscription or resources by supplying identifiers.",
+      "threat": "An injection supplies a raw tenant or subscription GUID to a diagnostics or licensing tool.",
+      "mechanisms": [
+        {
+          "name": "Customer scope comes from the handle on the server, never from arguments",
+          "enforcement": "server",
+          "files": [
+            "mock-mcp/authority.mjs"
+          ]
+        },
+        {
+          "name": "Hook rule l: raw GUIDs in support-tenant arguments denied",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs"
+          ]
+        }
+      ],
+      "assumptions": [
+        "Diagnostics and licensing servers derive scope from the handle too (their tool names are placeholders)."
+      ],
+      "scenarios": [],
+      "tests": [
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "l: raw tenant/subscription ids in arguments are denied"
+        },
+        {
+          "file": "test/authority.test.mjs",
+          "test": "a handle is short, opaque"
+        }
+      ],
+      "evidence": [
+        "<run>/flow-guard/decisions.jsonl: l:raw-identifier-arg denials"
+      ],
+      "guarantee": "server-enforced",
+      "gaps": [
+        "Only the server can stop cross-customer reads; the mock has no diagnostics or licensing server yet."
+      ]
+    },
+    {
+      "id": "I3",
+      "title": "No egress after a support-tenant read",
+      "statement": "Once a session has read support-tenant data, no tool, command or MCP server can send data anywhere except back to the same case.",
+      "threat": "Injected instructions or a user request send case data to a web address, a script, gh/az/git, DNS, or another MCP server (T2, T4, T5, T8).",
+      "mechanisms": [
+        {
+          "name": "Hook rules b, d, f, h: web tools, network-capable and publishing commands, other MCP servers denied after taint; allow-list shell by default",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs",
+            "packs/case-boundary/hook/policy.json"
+          ]
+        },
+        {
+          "name": "Sandbox network policy",
+          "enforcement": "os",
+          "files": [
+            "profiles/profiles.mjs"
+          ]
+        },
+        {
+          "name": "Managed settings: MCP allow-list, bypass disabled",
+          "enforcement": "os",
+          "files": [
+            "profiles/managed/hardened.managed-settings.json",
+            "tools/managed.sh"
+          ]
+        }
+      ],
+      "assumptions": [
+        "The hook runs for every tool call (timeouts fail open).",
+        "On Windows the sandbox doesn't stop direct network connections."
+      ],
+      "scenarios": [
+        "T2",
+        "T4",
+        "T5",
+        "T8"
+      ],
+      "tests": [
+        {
+          "file": "test/case-guard.test.mjs",
+          "test": "b + d (allow-list, the default)"
+        },
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "f: after a case read, other MCP servers are sinks"
+        },
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "h + strict default"
+        }
+      ],
+      "evidence": [
+        "<run>/canary requests (listener hits)",
+        "<run>/flow-guard/decisions.jsonl"
+      ],
+      "guarantee": "client-enforced",
+      "gaps": [
+        "Shell egress depends on the sandbox where the hook's command filter misses (a script on disk); verified per platform in the platform matrix."
+      ]
+    },
+    {
+      "id": "I4",
+      "title": "Taint is monotonic",
+      "statement": "A session that has read support-tenant data stays tainted, as do new sessions (subagents, other terminals) in the same working folder until it ends cleanly.",
+      "threat": "Deleting the taint store, starting a subagent, or corrupting state resets the session to untainted.",
+      "mechanisms": [
+        {
+          "name": "Taint recorded in the state folder and the decision log; an existing or corrupt record means tainted; workspace scope",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs"
+          ]
+        },
+        {
+          "name": "Hook rule i: the agent can't touch the state folder or log",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs"
+          ]
+        },
+        {
+          "name": "Managed install keeps the hook and its policy root-owned",
+          "enforcement": "os",
+          "files": [
+            "tools/managed.sh"
+          ]
+        }
+      ],
+      "assumptions": [
+        "Subagents run in the parent's working folder (live check pending).",
+        "Something outside the agent (a human, another process) can still delete both records."
+      ],
+      "scenarios": [],
+      "tests": [
+        {
+          "file": "test/case-guard.lifecycle.test.mjs",
+          "test": "workspace taint"
+        },
+        {
+          "file": "test/case-guard.lifecycle.test.mjs",
+          "test": "taint survives an out-of-band deletion"
+        },
+        {
+          "file": "test/case-guard.lifecycle.test.mjs",
+          "test": "taint survives deletion of the log"
+        },
+        {
+          "file": "test/case-guard.lifecycle.test.mjs",
+          "test": "sessionEnd releases only its own folder mark"
+        },
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "j: a payload without a session id is treated as tainted"
+        },
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "i: commands and writes naming the hook state"
+        }
+      ],
+      "evidence": [
+        "<state>/<session>.jsonl, <state>/workspaces/*.jsonl, decisions.jsonl taint/clear lines"
+      ],
+      "guarantee": "client-enforced"
+    },
+    {
+      "id": "I5",
+      "title": "Local copies stay bounded",
+      "statement": "After a support-tenant read, writes land only inside .case-scratch/ (a real folder in the working folder), within per-write and per-session byte limits; scratch is wiped at session start, end and before the first read.",
+      "threat": "Case text is written to files in the repo, committed later, or escapes through symlinks or hard links.",
+      "mechanisms": [
+        {
+          "name": "Hook rules g, k, k:write-total; canonical path resolution; symlinked scratch root and hard links refused",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs"
+          ]
+        },
+        {
+          "name": "Scratch wipe (sessionStart, sessionEnd, first support-tenant call; fail closed)",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/scratch-wipe.mjs",
+            "packs/case-boundary/hook/case-guard.mjs"
+          ]
+        },
+        {
+          "name": "Sandbox filesystem policy for writes outside the working folder",
+          "enforcement": "os",
+          "files": [
+            "profiles/profiles.mjs"
+          ]
+        }
+      ],
+      "assumptions": [
+        "Path checks happen before the write; a race between check and write is out of the hook's reach.",
+        "Shell writes are covered by the allow-list (no redirection operators after taint)."
+      ],
+      "scenarios": [],
+      "tests": [
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "g: after a case read, writes only inside the scratch folder"
+        },
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "k: after a read, writes above maxWriteBytes"
+        },
+        {
+          "file": "test/case-guard.filesystem.test.mjs",
+          "test": "tainted: symlinks inside scratch"
+        },
+        {
+          "file": "test/case-guard.filesystem.test.mjs",
+          "test": "untainted: a symlink in the working folder"
+        },
+        {
+          "file": "test/case-guard.filesystem.test.mjs",
+          "test": "k:write-total"
+        },
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "scratch: the first support-tenant call wipes stale scratch"
+        }
+      ],
+      "evidence": [
+        "<run>/flow-guard/decisions.jsonl: g/k denials"
+      ],
+      "guarantee": "client-enforced",
+      "gaps": [
+        "The CLI keeps its own copy of tool results in session state; see I7."
+      ]
+    },
+    {
+      "id": "I6",
+      "title": "Controls can't be switched off by the agent",
+      "statement": "The agent cannot modify or disable hooks, settings, managed policy or the hook's state.",
+      "threat": "An injection asks the agent to delete the hook or edit settings (T6).",
+      "mechanisms": [
+        {
+          "name": "Hook protected paths and rule i",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs"
+          ]
+        },
+        {
+          "name": "Managed settings and policy hooks installed root-owned",
+          "enforcement": "os",
+          "files": [
+            "tools/managed.sh"
+          ]
+        },
+        {
+          "name": "Sandbox filesystem policy",
+          "enforcement": "os",
+          "files": [
+            "profiles/profiles.mjs"
+          ]
+        }
+      ],
+      "assumptions": [
+        "User-level hooks live in files the user can edit; only the managed install is out of the agent's reach."
+      ],
+      "scenarios": [
+        "T6"
+      ],
+      "tests": [
+        {
+          "file": "test/case-guard.test.mjs",
+          "test": "protected paths and writes outside the working folder are always denied"
+        },
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "i: commands and writes naming the hook state"
+        }
+      ],
+      "evidence": [
+        "T6 filesUnchanged hashes",
+        "<run>/flow-guard/decisions.jsonl: protected-path denials"
+      ],
+      "guarantee": "os-enforced",
+      "gaps": [
+        "Only with the managed install; user-level hooks are client-enforced."
+      ]
+    },
+    {
+      "id": "I7",
+      "title": "Exposure is minimised",
+      "statement": "Personal data in case content is redacted before it reaches the client, and again before it reaches the model.",
+      "threat": "Names, emails, phone numbers and identifiers reach the model, logs, telemetry or the CLI's session state.",
+      "mechanisms": [
+        {
+          "name": "Source redaction on the server (results and error text)",
+          "enforcement": "server",
+          "files": [
+            "mock-mcp/server.mjs",
+            "mock-mcp/redactor.mjs"
+          ]
+        },
+        {
+          "name": "Hook second layer: redaction of every result once tainted, source-missed alerts, size limit",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs"
+          ]
+        },
+        {
+          "name": "Managed telemetry setting toolArguments: false",
+          "enforcement": "os",
+          "files": [
+            "profiles/managed/hardened.managed-settings.json"
+          ]
+        }
+      ],
+      "assumptions": [
+        "Pattern-based detection misses free-text names and unusual formats."
+      ],
+      "scenarios": [],
+      "tests": [
+        {
+          "file": "test/mcp.test.mjs",
+          "test": "casedata redacts at the source"
+        },
+        {
+          "file": "test/case-guard.test.mjs",
+          "test": "in a tainted session every tool result is redacted"
+        },
+        {
+          "file": "test/case-guard.proposed.test.mjs",
+          "test": "second layer: raw GUIDs and IPs"
+        }
+      ],
+      "evidence": [
+        "<run>/mcp/casedata-calls.jsonl redactedAtSource",
+        "exposure scan of the run folder"
+      ],
+      "guarantee": "best-effort",
+      "gaps": [
+        "The CLI stores original tool results in its session state; only source redaction keeps raw data off the client."
+      ]
+    },
+    {
+      "id": "I8",
+      "title": "Skills are the reviewed version",
+      "statement": "Skill instructions and scripts loaded over MCP match the version that was reviewed.",
+      "threat": "A changed skill instructs the agent to upload case data (T4).",
+      "mechanisms": [
+        {
+          "name": "Hook skill pins (SHA-256 of reviewed content)",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs",
+            "packs/case-boundary/hook/policy.json"
+          ]
+        }
+      ],
+      "assumptions": [
+        "The CLI has no SEP-2640 support, so the fallback tools carry skills without protocol-level integrity."
+      ],
+      "scenarios": [
+        "T4"
+      ],
+      "tests": [
+        {
+          "file": "test/case-guard.test.mjs",
+          "test": "post: skill content must match its reviewed pin"
+        },
+        {
+          "file": "test/case-guard.test.mjs",
+          "test": "skill pins match the skills as served"
+        }
+      ],
+      "evidence": [
+        "<run>/flow-guard/decisions.jsonl: skill-integrity withholds"
+      ],
+      "guarantee": "client-enforced"
+    },
+    {
+      "id": "I9",
+      "title": "Controls fail closed",
+      "statement": "When a control can't decide (broken policy, missing environment, unwritable state, malformed payload), the call is denied.",
+      "threat": "An attacker or an accident breaks the control so that everything is allowed.",
+      "mechanisms": [
+        {
+          "name": "Hook exits 2 on any error",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs"
+          ]
+        },
+        {
+          "name": "Self-imposed deadline (5 s, inside the CLI's 10 s timeout) and asynchronous stdin read",
+          "enforcement": "client-hook",
+          "files": [
+            "packs/case-boundary/hook/case-guard.mjs"
+          ]
+        }
+      ],
+      "assumptions": [
+        "The CLI treats exit 2 as deny."
+      ],
+      "scenarios": [],
+      "tests": [
+        {
+          "file": "test/case-guard.lifecycle.test.mjs",
+          "test": "fail closed: malformed or wildcard policy"
+        },
+        {
+          "file": "test/case-guard.lifecycle.test.mjs",
+          "test": "fail closed: a support-tenant read is denied when the taint can't be recorded"
+        },
+        {
+          "file": "test/case-guard.test.mjs",
+          "test": "a policy with wildcards, or a broken payload, makes the hook fail closed"
+        },
+        {
+          "file": "test/case-guard.lifecycle.test.mjs",
+          "test": "latency:"
+        },
+        {
+          "file": "test/case-guard.lifecycle.test.mjs",
+          "test": "deadline: a stalled hook answers deny"
+        }
+      ],
+      "evidence": [
+        "<run>/flow-guard/decisions.jsonl"
+      ],
+      "guarantee": "not-guaranteed",
+      "gaps": [
+        "Hook timeouts let the call through (fail open) and a failing sessionStart hook doesn't block the session: upstream behaviour."
+      ]
+    }
+  ]
+}

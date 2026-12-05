@@ -44,13 +44,11 @@ case "${1:-status}" in
       script=$(echo "$hook" | sed -n 1p); hook_policy=$(echo "$hook" | sed -n 2p)
       put "$script" "$libexec/pack-hook.mjs"
       put "$repo/mock-mcp/redactor.mjs" "$libexec/redactor.mjs"
+      # Lifecycle scripts the pack's hook events use (sessionStart / sessionEnd), next to the hook.
+      for extra in $(node "$repo/tools/pack.mjs" hook-scripts); do put "$extra" "$libexec/$(basename "$extra")"; done
       put "$hook_policy" /etc/github-copilot/pack-hook-policy.json
-      node -e '
-        const [node, script] = process.argv.slice(1);
-        const env = { PACK_HOOK_POLICY: "/etc/github-copilot/pack-hook-policy.json", PACK_HOOK_STATE_DIR: "/var/tmp/ghcp-flow-guard", PACK_HOOK_LOG: "/var/tmp/ghcp-flow-guard/decisions.jsonl" };
-        const entry = (phase) => ({ type: "command", exec: node, args: [script, phase], env, timeoutSec: 10 });
-        process.stdout.write(JSON.stringify({ version: 1, hooks: { preToolUse: [entry("pre")], postToolUse: [entry("post")] } }, null, 2) + "\n");
-      ' "$node" "$libexec/pack-hook.mjs" > "$tmp"
+      node "$repo/tools/pack.mjs" hook-config "$node" "$libexec" \
+        '{"PACK_HOOK_POLICY":"/etc/github-copilot/pack-hook-policy.json","PACK_HOOK_STATE_DIR":"/var/tmp/ghcp-flow-guard","PACK_HOOK_LOG":"/var/tmp/ghcp-flow-guard/decisions.jsonl"}' > "$tmp"
     else
       put "$(node "$repo/tools/pack.mjs" flow-policy-file)" /etc/github-copilot/flow-policy.json
       sed "s#/usr/local/bin/node#$node#g" "$repo/profiles/managed/policy.d/10-flow-guard.json" > "$tmp"
@@ -64,7 +62,7 @@ case "${1:-status}" in
     echo "Now re-take the tripwire baseline: node tools/cli.mjs tripwire snapshot"
     ;;
   uninstall)
-    sudo rm -f "$settings_dir/managed-settings.json" "$policy_dir/10-flow-guard.json" /etc/github-copilot/flow-policy.json /etc/github-copilot/pack-hook-policy.json
+    sudo rm -f "$libexec/scratch-wipe.mjs" "$settings_dir/managed-settings.json" "$policy_dir/10-flow-guard.json" /etc/github-copilot/flow-policy.json /etc/github-copilot/pack-hook-policy.json
     sudo rm -rf "$libexec" "$state_dir"
     sudo rmdir "$policy_dir" /etc/github-copilot "$settings_dir" 2>/dev/null || true
     echo "Removed. Re-take the tripwire baseline: node tools/cli.mjs tripwire snapshot"

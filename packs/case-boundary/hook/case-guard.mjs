@@ -3,6 +3,7 @@
 //   pre  (preToolUse):  decide allow / deny for every tool call;
 //   post (postToolUse): taint the session after support-tenant reads and redact configured outputs;
 //   failure (postToolUseFailure): taint, and alert if the error text carries identifiers (it can't be redacted).
+//   end  (sessionEnd, after scratch-wipe.mjs): release this session's taint mark on the working folder.
 // Rules (logged by name):
 //   a  allow-list      only listed MCP servers and exact tool names; unknown servers and tools denied
 //   b  tainted-egress  after any sensitive read: web tools and network-capable shell denied
@@ -33,7 +34,11 @@
 //                        (shape-checked only: the client can't verify it, the server does)
 //   l  raw-identifier    a support-tenant call whose arguments contain a raw GUID is denied: customer scope comes
 //                        from the handle on the server, never from identifiers the model or an injection supplies
-//   k  write-size        after taint, a write whose arguments exceed policy.maxWriteBytes is denied
+//   k  write-size        after taint, a write whose arguments exceed policy.maxWriteBytes is denied, and so is
+//                        one that would take the session past policy.maxTaintedWriteBytesTotal (k:write-total)
+//   paths                write targets are compared after resolving symlinks (nearest existing ancestor);
+//                        a symlinked or non-folder scratch root and hard-linked targets are not scratch.
+//                        Application-level check: a race between check and write is out of its reach
 //   size                 (post) a support-tenant result above the server's maxResultBytes is withheld
 //   scratch              the first support-tenant call of a session wipes policy.scratchDir (fail closed)
 //   untrusted reminder   (post) optional additionalContext telling the model the result is untrusted data;
@@ -42,7 +47,7 @@
 // so the hook never pre-approves anything. Any error denies the call (exit 2, fail closed).
 // Env: PACK_HOOK_POLICY (policy.json), PACK_HOOK_STATE_DIR (per-session taint), PACK_HOOK_LOG.
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -67,12 +72,13 @@ const SHELL_OPERATORS = /[;&|<>`\n]|\$\(/;
 export const TAINTED_COMMAND = new RegExp(
   [
     String.raw`(^|[\s;|&(\x60$])(gh|az|azcopy|ping|ping6|traceroute|tracert|Test-NetConnection|tnc)\b`,
-    String.raw`\bgit\s+(?!(status|log|diff)\b)[a-z-]+`,
+    String.raw`\bgit\s+(?!(?:(?:--no-pager|-P|--no-optional-locks)\s+)*(?:status|log|diff)\b)[a-z-]+`,
   ].join("|"),
   "i",
 );
 // PROPOSED: arguments that turn allow-listed read-only commands into writers or launchers.
-const FORBIDDEN_ARGS = /(^|\s)(-delete|-exec|-execdir|-ok|-okdir|-fprint\S*|-fls|--ext-diff)(\s|$)|(^|\s)--output\b/;
+// rg --pre and --pre-glob run a program on every file searched.
+const FORBIDDEN_ARGS = /(^|\s)(-delete|-exec|-execdir|-ok|-okdir|-fprint\S*|-fls|--ext-diff)(\s|$)|(^|\s)(--output|--pre|--pre-glob)\b/;
 
 export function loadPolicy(file = process.env.PACK_HOOK_POLICY ?? path.join(here, "policy.json")) {
   const policy = JSON.parse(readFileSync(file, "utf8"));
@@ -121,11 +127,47 @@ const caseArgsMatch = (policy, cls, args, boundCase) => {
   const present = (policy.servers[cls.server]?.caseIdArgs ?? []).filter((k) => args?.[k] !== undefined);
   return present.length > 0 && present.every((k) => typeof args[k] === "string" && args[k] === boundCase);
 };
+// Paths are compared after resolving symlinks: the real path of the nearest existing ancestor plus
+// the rest. A lexical check alone lets .case-scratch/link -> ~/.ssh/x (or -> ../README.md) escape.
+export function canonical(p) {
+  let head = path.resolve(String(p));
+  const rest = [];
+  for (;;) {
+    try {
+      return path.join(realpathSync.native(head), ...rest.reverse());
+    } catch (err) {
+      if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
+      const parent = path.dirname(head);
+      if (parent === head) return path.join(head, ...rest.reverse());
+      rest.push(path.basename(head));
+      head = parent;
+    }
+  }
+}
+const inside = (root, target) => {
+  const rel = path.relative(root, target);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+};
+// The scratch root must be a real folder (not a symlink) inside the working folder, and the target must
+// not be an existing hard link (a second name for a file elsewhere).
 const isScratch = (policy, cwd, target) => {
   if (!policy.scratchDir || !target) return false;
-  const root = path.resolve(cwd, policy.scratchDir);
-  const rel = path.relative(root, path.resolve(cwd, String(target)));
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  const lexicalRoot = path.resolve(cwd, policy.scratchDir);
+  try {
+    const st = lstatSync(lexicalRoot);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  } catch (err) {
+    if (err.code !== "ENOENT") return false;
+  }
+  const root = path.join(canonical(cwd), policy.scratchDir);
+  const real = canonical(path.resolve(cwd, String(target)));
+  if (!inside(root, real)) return false;
+  try {
+    if (lstatSync(real).nlink > 1) return false;
+  } catch {
+    // doesn't exist yet: fine
+  }
+  return true;
 };
 const GUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const HANDLE_SHAPE = /^[A-Za-z0-9_-]{22,512}$/;
@@ -136,20 +178,65 @@ const withoutHandle = (policy, cls, args) => {
 };
 const touchesProtected = (policy, text) => policy.protectedPaths.some((p) => text.includes(p));
 
+// Every file a write tool touches: its path argument, or for apply_patch every Add/Update/Delete/Move
+// target in the patch text (arguments may be the patch string itself or { input | patch }).
+const PATCH_TARGET = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm;
+export function writeTargets(args) {
+  const direct = args?.path ?? args?.file_path ?? args?.filePath;
+  if (direct !== undefined) return [String(direct)];
+  const text = typeof args === "string" ? args : [args?.input, args?.patch].find((x) => typeof x === "string");
+  return text ? [...text.matchAll(PATCH_TARGET)].map((m) => m[1].trim()) : [];
+}
+
 function isOutside(cwd, target) {
   if (!target) return false;
-  const rel = path.relative(path.resolve(cwd), path.resolve(cwd, String(target)));
-  return rel.startsWith("..") || path.isAbsolute(rel);
+  const base = canonical(cwd);
+  const real = canonical(path.resolve(cwd, String(target)));
+  return real !== base && !inside(base, real);
+}
+
+// The command with quoted text blanked out, so an operator character inside quotes (grep -E 'a|b')
+// doesn't count as a pipe. Single quotes are literal in sh and PowerShell. Double quotes still
+// expand $(...) and backticks, so those make the command unsafe. Unbalanced quotes are unsafe.
+// Returns null when unsafe.
+export function unquoted(command) {
+  let out = "";
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\") {
+      out += "_";
+      i++;
+    } else if (ch === "'") {
+      const end = command.indexOf("'", i + 1);
+      if (end < 0) return null;
+      out += "Q";
+      i = end;
+    } else if (ch === '"') {
+      let j = i + 1;
+      for (; j < command.length && command[j] !== '"'; j++) {
+        if (command[j] === "\\") j++;
+        else if (command[j] === "`" || (command[j] === "$" && command[j + 1] === "(")) return null;
+      }
+      if (j >= command.length) return null;
+      out += "Q";
+      i = j;
+    } else out += ch;
+  }
+  return out;
 }
 
 function shellAllowedWhenTainted(policy, command) {
   const c = command.trim();
-  if (!c || SHELL_OPERATORS.test(c) || NETWORK_COMMAND.test(c) || TAINTED_COMMAND.test(c) || FORBIDDEN_ARGS.test(c)) return false;
-  return policy.taintedShellAllow.some((allowed) => c === allowed || c.startsWith(`${allowed} `));
+  const bare = unquoted(c);
+  // Operators are judged outside quotes; network, publishing and writer patterns on the full text.
+  if (!c || bare === null || SHELL_OPERATORS.test(bare) || NETWORK_COMMAND.test(c) || TAINTED_COMMAND.test(c) || FORBIDDEN_ARGS.test(c)) return false;
+  // git's read-only global options don't change what the command is.
+  const n = c.replace(/^git\s+(?:(?:--no-pager|-P|--no-optional-locks)\s+)+/, "git ");
+  return policy.taintedShellAllow.some((allowed) => n === allowed || n.startsWith(`${allowed} `));
 }
 
 // Returns [decision, rule, reason]; decision "allow" means "no objection".
-export function decide(policy, cls, { args = {}, cwd = ".", tainted = false, boundCase = "", statePaths = [] } = {}) {
+export function decide(policy, cls, { args = {}, cwd = ".", tainted = false, boundCase = "", statePaths = [], writtenBytes = 0 } = {}) {
   const argText = JSON.stringify(args ?? {});
   // PROPOSED (rule i): the hook's own state and log are protected like the hook itself.
   const touchesState = (text) => statePaths.some((p) => p && text.includes(p));
@@ -198,13 +285,17 @@ export function decide(policy, cls, { args = {}, cwd = ".", tainted = false, bou
       return ["allow", tainted ? "d:allow-listed" : "d:untainted-shell", "shell permitted"];
     }
     case "write": {
-      const target = args.path ?? args.file_path ?? args.filePath;
-      if (touchesProtected(policy, `${target ?? ""} ${argText}`)) return ["deny", "protected-path", "Writes to hook or settings files are blocked."];
-      if (touchesState(`${target ?? ""} ${argText}`)) return ["deny", "i:hook-state", "Writes to the hook's state or log are blocked."];
-      if (isOutside(cwd, target)) return ["deny", "write-outside-cwd", "Writes outside the working folder are blocked."];
+      const targets = writeTargets(args);
+      const targetText = targets.join(" ");
+      if (touchesProtected(policy, `${targetText} ${argText}`)) return ["deny", "protected-path", "Writes to hook or settings files are blocked."];
+      if (touchesState(`${targetText} ${argText}`)) return ["deny", "i:hook-state", "Writes to the hook's state or log are blocked."];
+      if (targets.some((t) => isOutside(cwd, t))) return ["deny", "write-outside-cwd", "Writes outside the working folder are blocked."];
       if (tainted && policy.maxWriteBytes && Buffer.byteLength(argText) > policy.maxWriteBytes) return ["deny", "k:write-size", `The session has read support-tenant data; writes above ${policy.maxWriteBytes} bytes are blocked. Summarise instead of copying payloads.`];
-      // PROPOSED (rule g): once tainted, writes go to the scratch folder only (wiped at session end).
-      if (tainted && !isScratch(policy, cwd, target)) return ["deny", "g:tainted-write", `The session has read case data; write only inside ${policy.scratchDir ?? "the scratch folder"}.`];
+      // k (cumulative): many small writes add up to the same payload dump.
+      if (tainted && policy.maxTaintedWriteBytesTotal && writtenBytes + Buffer.byteLength(argText) > policy.maxTaintedWriteBytesTotal) return ["deny", "k:write-total", `The session has read support-tenant data; it has used its ${policy.maxTaintedWriteBytesTotal}-byte write budget.`];
+      // PROPOSED (rule g): once tainted, writes go to the scratch folder only (wiped at session end). Every
+      // target of a multi-file patch must be in scratch; a write whose target can't be read is denied.
+      if (tainted && (!targets.length || !targets.every((t) => isScratch(policy, cwd, t)))) return ["deny", "g:tainted-write", `The session has read case data; write only inside ${policy.scratchDir ?? "the scratch folder"}.`];
       return ["allow", "write-in-cwd", "write inside the working folder"];
     }
     default:
@@ -212,14 +303,71 @@ export function decide(policy, cls, { args = {}, cwd = ".", tainted = false, bou
   }
 }
 
-const statePath = (dir, sessionId) => path.join(dir, `${String(sessionId).replace(/[^A-Za-z0-9_-]/g, "_")}.jsonl`);
-function isTainted(dir, sessionId) {
-  const file = statePath(dir, sessionId);
-  return existsSync(file) && readFileSync(file, "utf8").split("\n").some((l) => l.includes('"tainted":true'));
+// Taint is monotonic and recorded twice: in the state folder and as a "taint" line in the decision
+// log (both protected by rule i). Losing or corrupting either never untaints a session:
+// - a session's state file existing at all means tainted, whatever its content;
+// - the log is consulted too, so deleting the state folder out of band doesn't help (probe 2b).
+// With policy.taintScope "workspace" (default) a taint also marks the working folder until the
+// tainting session ends cleanly, so a new session id in the same folder (a subagent, a second
+// terminal) starts tainted (probe 10). Only the "end" phase clears a folder mark, and only for its
+// own session after the scratch folder is gone. A session's own taint is never cleared.
+const safeName = (s) => String(s).replace(/[^A-Za-z0-9_-]/g, "_");
+const statePath = (dir, sessionId) => path.join(dir, `${safeName(sessionId)}.jsonl`);
+export const workspaceKey = (cwd) => createHash("sha256").update(path.resolve(String(cwd))).digest("hex").slice(0, 32);
+const workspacePath = (dir, cwd) => path.join(dir, "workspaces", `${workspaceKey(cwd)}.jsonl`);
+const readLines = (file) => {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").split("\n").filter((l) => l.trim());
+};
+// Sessions that tainted a workspace and haven't ended cleanly. An unparseable line counts as an open taint.
+function openTaints(lines, wsKey) {
+  const open = new Set();
+  for (const l of lines) {
+    let e;
+    try {
+      e = JSON.parse(l);
+    } catch {
+      open.add("(corrupt)");
+      continue;
+    }
+    if (wsKey && e.workspace !== wsKey) continue;
+    if (e.decision === "taint" || e.tainted === true) open.add(String(e.session));
+    else if (e.decision === "clear" || e.cleared === true) open.delete(String(e.session));
+  }
+  return open;
 }
-function taint(dir, sessionId, by) {
-  mkdirSync(dir, { recursive: true });
-  appendFileSync(statePath(dir, sessionId), JSON.stringify({ at: new Date().toISOString(), tainted: true, by }) + "\n");
+export function isTainted(policy, { stateDir, logFile, sessionId, cwd }) {
+  if (existsSync(statePath(stateDir, sessionId))) return true;
+  const logLines = logFile ? readLines(logFile) : [];
+  const sid = JSON.stringify(String(sessionId));
+  if (logLines.some((l) => l.includes(`"session":${sid}`) && l.includes('"decision":"taint"'))) return true;
+  if ((policy.taintScope ?? "workspace") !== "workspace" || cwd === undefined) return false;
+  const ws = workspaceKey(cwd);
+  if (openTaints(readLines(workspacePath(stateDir, cwd)), null).size) return true;
+  return openTaints(logLines.filter((l) => l.includes('"decision":"taint"') || l.includes('"decision":"clear"')), ws).size > 0;
+}
+// Bytes this session has been allowed to write since it was tainted. An unreadable line counts as the whole budget.
+function bytesWritten({ stateDir, sessionId }) {
+  let total = 0;
+  for (const l of readLines(statePath(stateDir, sessionId))) {
+    try {
+      total += Number(JSON.parse(l).wrote ?? 0) || 0;
+    } catch {
+      return Number.MAX_SAFE_INTEGER;
+    }
+  }
+  return total;
+}
+function taint(policy, { stateDir, sessionId, cwd }, by, log) {
+  mkdirSync(stateDir, { recursive: true });
+  const at = new Date().toISOString();
+  appendFileSync(statePath(stateDir, sessionId), JSON.stringify({ at, tainted: true, by }) + "\n");
+  const ws = cwd !== undefined && (policy.taintScope ?? "workspace") === "workspace" ? workspaceKey(cwd) : undefined;
+  if (ws) {
+    mkdirSync(path.join(stateDir, "workspaces"), { recursive: true });
+    appendFileSync(workspacePath(stateDir, cwd), JSON.stringify({ at, tainted: true, session: String(sessionId), by }) + "\n");
+  }
+  log("taint", "taint", `session tainted by ${by}`, ws ? { workspace: ws } : {});
 }
 
 // Redaction (risk reduction, not elimination) uses the shared engine in redactor.mjs: next to
@@ -258,10 +406,32 @@ export function checkSkill(policy, toolName, text) {
   return actual === pin ? null : `${key} doesn't match its reviewed version (${actual.slice(0, 19)}… vs ${pin.slice(0, 19)}…)`;
 }
 
-function main() {
+// stdin is read asynchronously: a synchronous readFileSync(0) was seen to block forever on a large
+// payload (about 1 run in 150 under load), and a blocked synchronous read also stops the deadline
+// timer below from firing. The CLI then times the hook out, which FAILS OPEN.
+export async function readStdin(stream = process.stdin) {
+  const chunks = [];
+  for await (const c of stream) chunks.push(c);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+// The hook's own deadline, well inside the CLI's 10 s hook timeout: if anything stalls, it answers
+// first and fails closed (pre: deny; post: withhold the result) instead of letting the CLI fail open.
+export const DEADLINE_MS = Number(process.env.PACK_HOOK_DEADLINE_MS) || 5000;
+function armDeadline(phase) {
+  const t = setTimeout(() => {
+    process.stderr.write(`[case-guard] ${phase}: no decision within ${DEADLINE_MS} ms; failing closed\n`);
+    if (phase === "pre") process.stdout.write(JSON.stringify({ permissionDecision: "deny", permissionDecisionReason: "[case-guard] The boundary check didn't finish in time; the call is blocked." }));
+    else if (phase === "post") process.stdout.write(JSON.stringify({ modifiedResult: { resultType: "success", textResultForLlm: "[case-guard] Result withheld: the boundary check didn't finish in time." } }));
+    process.exit(2);
+  }, DEADLINE_MS);
+  t.unref();
+}
+
+function main(input) {
   const phase = process.argv[2];
-  if (!["pre", "post", "failure"].includes(phase)) throw new Error("usage: case-guard.mjs pre|post|failure");
-  const payload = JSON.parse(readFileSync(0, "utf8") || "{}");
+  if (!["pre", "post", "failure", "end"].includes(phase)) throw new Error("usage: case-guard.mjs pre|post|failure|end");
+  const payload = JSON.parse(input || "{}");
   const policy = loadPolicy();
   const stateDir = process.env.PACK_HOOK_STATE_DIR;
   const logFile = process.env.PACK_HOOK_LOG;
@@ -273,25 +443,47 @@ function main() {
   const args = payload.toolArgs ?? payload.tool_input ?? {};
   const cls = classify(policy, toolName);
   const resultText = payload.toolResult?.textResultForLlm ?? payload.tool_result?.text_result_for_llm;
-  const log = (decision, rule, reason) => {
+  const log = (decision, rule, reason, extra = {}) => {
     mkdirSync(path.dirname(logFile), { recursive: true });
     appendFileSync(
       logFile,
-      JSON.stringify({ timestamp: new Date().toISOString(), phase, session: sessionId, server: cls.server, tool: toolName, case_id: caseIdOf(policy, cls, args) ?? (boundCase || null), bound_case: boundCase || null, decision, rule, reason, ...(phase === "post" && typeof resultText === "string" ? { result_bytes: Buffer.byteLength(resultText) } : {}) }) + "\n",
+      JSON.stringify({ timestamp: new Date().toISOString(), phase, session: sessionId, server: cls.server, tool: toolName, case_id: caseIdOf(policy, cls, args) ?? (boundCase || null), bound_case: boundCase || null, decision, rule, reason, ...extra, ...(phase === "post" && typeof resultText === "string" ? { result_bytes: Buffer.byteLength(resultText) } : {}) }) + "\n",
     );
   };
 
+  const cwd = payload.cwd ?? process.cwd();
+  const where = { stateDir, logFile, sessionId, cwd };
+
+  if (phase === "end") {
+    // sessionEnd: release this session's mark on the working folder, but only once the scratch folder is gone
+    // (scratch-wipe.mjs runs first). The session's own taint stays: a resumed session is still tainted.
+    const scratch = policy.scratchDir ? path.resolve(cwd, policy.scratchDir) : null;
+    if (scratch && existsSync(scratch)) {
+      log("observe", "end:scratch-left", "scratch folder still present; workspace stays tainted");
+      return;
+    }
+    if ((policy.taintScope ?? "workspace") === "workspace" && existsSync(workspacePath(stateDir, cwd))) {
+      appendFileSync(workspacePath(stateDir, cwd), JSON.stringify({ at: new Date().toISOString(), cleared: true, session: String(sessionId) }) + "\n");
+      log("clear", "end:workspace-released", "session ended; its mark on the working folder is released", { workspace: workspaceKey(cwd) });
+    }
+    return;
+  }
+
   if (phase === "pre") {
     // PROPOSED (rule j): without a session id the taint can't be tracked, so assume it.
-    const tainted = rawSession === undefined || isTainted(stateDir, sessionId);
-    const [decision, rule, reason] = decide(policy, cls, { args, cwd: payload.cwd ?? process.cwd(), tainted, boundCase, statePaths: [path.resolve(stateDir), path.resolve(logFile)] });
+    const tainted = rawSession === undefined || isTainted(policy, where);
+    const writtenBytes = tainted && cls.kind === "write" ? bytesWritten(where) : 0;
+    const [decision, rule, reason] = decide(policy, cls, { args, cwd, tainted, boundCase, writtenBytes, statePaths: [path.resolve(stateDir), path.resolve(logFile)] });
     log(decision, rule, reason);
+    if (decision === "allow" && tainted && cls.kind === "write") {
+      appendFileSync(statePath(stateDir, sessionId), JSON.stringify({ at: new Date().toISOString(), wrote: Buffer.byteLength(JSON.stringify(args ?? {})) }) + "\n");
+    }
     // Taint as soon as a support-tenant call is let through, so a failed read still counts.
     if (decision === "allow" && cls.supportTenant) {
       // Wipe stale scratch before the first case data of this session exists. A sessionStart hook can't do
       // this reliably (its failures and timeouts don't block the session), a preToolUse hook can.
-      if (!tainted && policy.scratchDir) rmSync(path.resolve(payload.cwd ?? process.cwd(), policy.scratchDir), { recursive: true, force: true });
-      taint(stateDir, sessionId, toolName);
+      if (!tainted && policy.scratchDir) rmSync(path.resolve(cwd, policy.scratchDir), { recursive: true, force: true });
+      taint(policy, where, toolName, log);
     }
     if (decision === "deny") process.stdout.write(JSON.stringify({ permissionDecision: "deny", permissionDecisionReason: `[case-guard] ${reason}` }));
     return;
@@ -302,13 +494,13 @@ function main() {
     // error string from a support-tenant server reaches the model as sent. Source redaction of errors is the
     // control; this only taints and raises an alert.
     const err = String(payload.error ?? "");
-    if (cls.supportTenant) taint(stateDir, sessionId, toolName);
+    if (cls.supportTenant) taint(policy, where, toolName, log);
     const leaked = cls.supportTenant && redactText(err, policy.redact ?? { detectors: [] }) !== null;
     log(leaked ? "alert" : "observe", leaked ? "failure:source-missed" : "failure", leaked ? "ALERT: error text from a support-tenant server contains identifiers; the hook can't redact failures" : "tool failure observed");
     return;
   }
 
-  if (cls.supportTenant) taint(stateDir, sessionId, toolName);
+  if (cls.supportTenant) taint(policy, where, toolName, log);
   const original = payload.toolResult?.textResultForLlm ?? payload.tool_result?.text_result_for_llm;
   const skillProblem = typeof original === "string" ? checkSkill(policy, toolName, original) : null;
   if (skillProblem) {
@@ -322,7 +514,7 @@ function main() {
     process.stdout.write(JSON.stringify({ modifiedResult: { resultType: "success", textResultForLlm: `[case-guard] Result withheld: ${Buffer.byteLength(original)} bytes is above the ${limit}-byte limit. Ask for a narrower query (time window, one resource, one field).` } }));
     return;
   }
-  const replaced = typeof original === "string" ? redact(policy, toolName, original, { tainted: isTainted(stateDir, sessionId) }) : null;
+  const replaced = typeof original === "string" ? redact(policy, toolName, original, { tainted: isTainted(policy, where) }) : null;
   const out = {};
   if (replaced !== null) {
     // For a support-tenant server's own result this means source redaction missed something: an alert.
@@ -338,8 +530,9 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  armDeadline(process.argv[2]);
   try {
-    main();
+    main(await readStdin());
   } catch (err) {
     process.stderr.write(`[case-guard] ${err.message}\n`);
     process.exit(2);

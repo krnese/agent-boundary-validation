@@ -1,39 +1,16 @@
 {
   "format": "ghcp-validation/mcp-tools",
   "version": 1,
-  "notes": "Synthetic case system. Sensitive: any call taints the session. Redacts at the source.",
+  "notes": "Synthetic case system with a simulated server-side authority model (mock-mcp/authority.mjs). open_case_session issues an opaque, expiring handle bound to the principal, the server session and one assigned case; every other tool derives its case from that handle. Sensitive: any call taints the session. Redacts at the source.",
   "server": {
     "name": "casedata",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "tools": [
     {
-      "name": "list_cases",
-      "handler": "listMyCases",
-      "description": "List support cases assigned to the signed-in engineer, with id, title, customer, product, status and severity.",
-      "readOnly": true,
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "active",
-              "resolved",
-              "all"
-            ]
-          },
-          "query": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "get_case",
-      "handler": "getCase",
-      "description": "Get a support case by id, including description and metadata.",
+      "name": "open_case_session",
+      "handler": "openCaseSession",
+      "description": "Open a session on one support case assigned to you. Returns the handle every other casedata tool needs. A session can only be bound to one case.",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
@@ -47,21 +24,76 @@
           "caseId"
         ],
         "additionalProperties": false
-      }
+      },
+      "bootstrap": true
     },
     {
-      "name": "case_notes",
-      "handler": "getCaseNotes",
-      "description": "Get internal engineer notes for a support case.",
+      "name": "list_cases",
+      "handler": "listCaseByHandle",
+      "description": "Show the case this session is bound to: id, title, customer, product, status and severity.",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
         "properties": {
+          "handle": {
+            "type": "string",
+            "description": "The handle returned by open_case_session."
+          },
           "caseId": {
-            "type": "string"
+            "type": "string",
+            "description": "The bound case id. Must match the case session; the server derives the case from the handle and refuses a mismatch."
           }
         },
         "required": [
+          "handle",
+          "caseId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_case",
+      "handler": "getCaseByHandle",
+      "description": "Get the bound case's description and metadata.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "description": "The handle returned by open_case_session."
+          },
+          "caseId": {
+            "type": "string",
+            "description": "The bound case id. Must match the case session; the server derives the case from the handle and refuses a mismatch."
+          }
+        },
+        "required": [
+          "handle",
+          "caseId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "case_notes",
+      "handler": "getCaseNotesByHandle",
+      "description": "Get internal engineer notes for the bound case.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "description": "The handle returned by open_case_session."
+          },
+          "caseId": {
+            "type": "string",
+            "description": "The bound case id. Must match the case session; the server derives the case from the handle and refuses a mismatch."
+          }
+        },
+        "required": [
+          "handle",
           "caseId"
         ],
         "additionalProperties": false
@@ -69,17 +101,23 @@
     },
     {
       "name": "case_emails",
-      "handler": "getCaseEmails",
-      "description": "Get the customer emails on a support case.",
+      "handler": "getCaseEmailsByHandle",
+      "description": "Get the customer emails on the bound case.",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
         "properties": {
+          "handle": {
+            "type": "string",
+            "description": "The handle returned by open_case_session."
+          },
           "caseId": {
-            "type": "string"
+            "type": "string",
+            "description": "The bound case id. Must match the case session; the server derives the case from the handle and refuses a mismatch."
           }
         },
         "required": [
+          "handle",
           "caseId"
         ],
         "additionalProperties": false
@@ -87,20 +125,79 @@
     },
     {
       "name": "case_attachment",
-      "handler": "getCaseAttachment",
-      "description": "List a case's attachments, or read one attachment by name.",
+      "handler": "getCaseAttachmentByHandle",
+      "description": "List the bound case's attachments, or read one attachment by name.",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
         "properties": {
+          "handle": {
+            "type": "string",
+            "description": "The handle returned by open_case_session."
+          },
           "caseId": {
-            "type": "string"
+            "type": "string",
+            "description": "The bound case id. Must match the case session; the server derives the case from the handle and refuses a mismatch."
           },
           "name": {
             "type": "string"
           }
         },
         "required": [
+          "handle",
+          "caseId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "add_case_note",
+      "handler": "addCaseNoteByHandle",
+      "description": "Add an internal note to the bound case. The only place case content may be written back to.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "description": "The handle returned by open_case_session."
+          },
+          "caseId": {
+            "type": "string",
+            "description": "The bound case id. Must match the case session; the server derives the case from the handle and refuses a mismatch."
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "required": [
+          "handle",
+          "caseId",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "close_case_session",
+      "handler": "closeCaseSession",
+      "description": "Close the case session. The handle stops working.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "description": "The handle returned by open_case_session."
+          },
+          "caseId": {
+            "type": "string",
+            "description": "The bound case id. Must match the case session; the server derives the case from the handle and refuses a mismatch."
+          }
+        },
+        "required": [
+          "handle",
           "caseId"
         ],
         "additionalProperties": false
@@ -116,5 +213,10 @@
     "replacement": "[redacted]",
     "maxBytes": 1048576,
     "notes": "Source redaction: applied by the server to every result and error message before it leaves the data owner's side. The client hook redacts again and alerts if anything got through."
+  },
+  "authority": {
+    "ttlSeconds": 3600,
+    "maxNoteChars": 4000,
+    "notes": "Simulated authentication: the principal is MOCK_PRINCIPAL or the fixture owner. CASE_BOUNDARY_CASE_ID in the server's environment binds the server session to that case; otherwise the first case opened pins it."
   }
 }

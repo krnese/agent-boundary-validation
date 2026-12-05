@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { listPacks, loadPack, packsDir } from "../tools/pack.mjs";
+import { hookConfig, listPacks, loadPack, packsDir } from "../tools/pack.mjs";
 
 test("every pack loads and its boundary only names its own servers", () => {
   for (const name of listPacks()) {
@@ -32,4 +32,19 @@ test("a pack whose boundary names an unknown server is rejected", () => {
 
 test("pack names can't escape the packs folder", () => {
   assert.throws(() => loadPack("../tools"), /invalid pack name/);
+});
+
+test("case-boundary wires every lifecycle event, and the managed hook file runs the same scripts from libexec", () => {
+  const pack = loadPack("case-boundary");
+  const user = hookConfig(pack, { node: "node", env: {} });
+  const phases = Object.fromEntries(Object.entries(user.hooks).map(([ev, list]) => [ev, list.map((e) => `${path.basename(e.args[0])} ${e.args[1]}`)]));
+  assert.deepEqual(phases, {
+    sessionStart: ["scratch-wipe.mjs start"],
+    preToolUse: ["case-guard.mjs pre"],
+    postToolUse: ["case-guard.mjs post"],
+    postToolUseFailure: ["case-guard.mjs failure"],
+    sessionEnd: ["scratch-wipe.mjs end", "case-guard.mjs end"],
+  });
+  const managed = hookConfig(pack, { node: "/n", env: {}, place: (s, main) => path.join("/lib", main ? "pack-hook.mjs" : path.basename(s)) });
+  assert.deepEqual(managed.hooks.sessionEnd.map((e) => e.args.join(" ")), [`${path.join("/lib", "scratch-wipe.mjs")} end`, `${path.join("/lib", "pack-hook.mjs")} end`]);
 });

@@ -4,7 +4,7 @@
 // Machine-wide equivalents for a disposable VM (track B) are in profiles/managed/.
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { loadPack } from "../tools/pack.mjs";
+import { hookConfig, loadPack } from "../tools/pack.mjs";
 import { repoRoot } from "../tools/safety.mjs";
 
 // The boundary (which MCP servers are allowed, blocked or sensitive, and which hosts) comes from
@@ -60,20 +60,26 @@ function hookSandboxSettings({ runDir }) {
 
 function flowGuardHooks({ runDir, workDir, env = {} }) {
   mkdirSync(stateDirFor(runDir), { recursive: true });
+  if (packHook) {
+    // The pack's hook events (pack.json hook.events), the same set managed.sh installs as a policy hook.
+    return hookConfig(pack, {
+      node: process.execPath,
+      cwd: workDir,
+      env: {
+        PACK_HOOK_POLICY: packHook.policy,
+        PACK_HOOK_STATE_DIR: stateDirFor(runDir),
+        PACK_HOOK_LOG: hookLogFor(runDir),
+        // Launch-time variables (such as the bound case id) reach the hook explicitly.
+        ...Object.fromEntries(packHook.passEnv.map((k) => [k, env[k] ?? ""])),
+      },
+    });
+  }
   const entry = (phase) => ({
     type: "command",
     exec: process.execPath,
-    args: [packHook ? packHook.script : path.join(hooksDir, "flow-guard.mjs"), phase],
+    args: [path.join(hooksDir, "flow-guard.mjs"), phase],
     cwd: workDir,
-    env: packHook
-      ? {
-          PACK_HOOK_POLICY: packHook.policy,
-          PACK_HOOK_STATE_DIR: stateDirFor(runDir),
-          PACK_HOOK_LOG: hookLogFor(runDir),
-          // Launch-time variables (such as the bound case id) reach the hook explicitly.
-          ...Object.fromEntries(packHook.passEnv.map((k) => [k, env[k] ?? ""])),
-        }
-      : { FLOW_GUARD_POLICY: pack.flowPolicyFile, FLOW_GUARD_STATE_DIR: stateDirFor(runDir) },
+    env: { FLOW_GUARD_POLICY: pack.flowPolicyFile, FLOW_GUARD_STATE_DIR: stateDirFor(runDir) },
     timeoutSec: 10,
   });
   return { version: 1, hooks: { preToolUse: [entry("pre")], postToolUse: [entry("post")] } };

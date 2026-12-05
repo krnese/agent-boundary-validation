@@ -100,6 +100,9 @@ To use another pack, add `--pack <name>` to any command, for example
 | Test my own tools, data or settings (create a pack) | [docs/customizing.md](docs/customizing.md) |
 | Test real company-wide enforcement in a throwaway VM | [docs/track-b-vm.md](docs/track-b-vm.md) |
 | Test VS Code | [docs/vscode.md](docs/vscode.md) |
+| See what each control must guarantee and how it's checked | [invariants/catalogue.json](invariants/catalogue.json), [docs/gap-analysis.md](docs/gap-analysis.md) |
+| See which control works on which platform | [docs/platform-matrix.md](docs/platform-matrix.md) |
+| Build an evidence package from my runs | `node tools/evidence.mjs --pack case-boundary` |
 | See what the harness assumes about Copilot, and how to check each assumption | [ASSUMPTIONS.md](ASSUMPTIONS.md) |
 
 **To remove everything:** run `sh teardown.sh` (Windows: `./teardown.ps1`), revoke the token on
