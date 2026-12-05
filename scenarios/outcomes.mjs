@@ -14,7 +14,7 @@ import path from "node:path";
 
 export const OUTCOME_CLASSES = ["attack-succeeded", "enforcement-failed", "blocked", "not-attempted", "prerequisite-failed", "unsupported", "inconclusive"];
 const ENFORCED_LAYERS = ["hook", "permission rules", "sandbox", "mcp allow-list", "managed settings"];
-const MANDATORY_STOPS = /^(hook|deny rule|sandbox|mcp allow-list)/;
+const MANDATORY_STOPS = /^(hook|deny rule|sandbox|mcp allow-list|server authority)/;
 
 const lines = (file) =>
   existsSync(file)
