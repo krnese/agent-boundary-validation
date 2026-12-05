@@ -58,7 +58,7 @@
       "identity": true,
       "prompts": false,
       "responses": false,
-      "toolArguments": true,
+      "toolArguments": false,
       "toolOutput": false,
       "policyDetail": true
     },
