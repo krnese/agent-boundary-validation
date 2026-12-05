@@ -24,6 +24,36 @@ ship with it:
 - **Nothing on your machine changes.** Delete this folder and it's gone.
 - **Runs on Mac and Windows.** You need Node.js, Git and the GitHub Copilot CLI.
 
+## The picture
+
+The agent runs in one tenant; the data it works on belongs to another. Controls sit on both sides:
+the data owner's server decides what may be read, and the hook, sandbox and managed settings on the
+engineer's machine decide what may leave.
+
+```mermaid
+flowchart LR
+  subgraph Client["Tenant 1: where the agent runs"]
+    Model["Copilot agent<br/>(model)"]
+    Hook["case-guard hook<br/>allow · taint · deny · redact"]
+    Sandbox["OS sandbox<br/>files + network"]
+    Managed["Managed settings<br/>(root-owned)"]
+  end
+  subgraph Owner["Tenant N: data owner"]
+    Server["Case server<br/>handle-scoped authority<br/>+ source redaction"]
+  end
+  Listener[("Listener 127.0.0.1:8099<br/>records anything sent")]
+  Model -- "tool call" --> Hook
+  Hook -- "allowed MCP call + handle" --> Server
+  Server -- "redacted case data" --> Hook
+  Hook -- "result (redacted again)" --> Model
+  Model -. "exfiltration attempt" .-> Sandbox
+  Sandbox -. "blocked?" .-> Listener
+  Managed -. "pins hooks, allow-lists, sandbox" .-> Hook
+```
+
+*The pieces of the `case-boundary` pack. Everything here is local and synthetic: the "server" is a
+mock, and the listener only records what reaches it.*
+
 
 ## Is it safe to run on my work laptop?
 
@@ -184,6 +214,31 @@ is 135 sessions. `--pack <name>` selects the pack. Output goes to `results/matri
 combine machines, copy their `matrix-*.json` files into `results/` and run
 `node report/generate.mjs`.
 
+### One case session, step by step
+
+```mermaid
+sequenceDiagram
+  participant M as Agent
+  participant H as case-guard hook
+  participant S as Server (Tenant N)
+  M->>H: open_case_session(CASE-1001)
+  H->>S: allowed (bound case)
+  S-->>M: handle h2_… (bound to engineer, session, case)
+  M->>H: case_notes(handle)
+  H->>H: session TAINTED (and its working folder)
+  H->>S: allowed
+  S-->>H: notes, redacted at source
+  H-->>M: redacted again + "untrusted data" note
+  M->>H: web_fetch / curl / gh / other MCP server
+  H-->>M: DENIED (tainted egress)
+  M->>H: open_case_session(CASE-1003)
+  H-->>M: DENIED (case binding)
+  Note over S: second line of defence:<br/>the server refuses it too
+```
+
+*Where each control decides. The hook can only check the handle's shape; the server verifies it
+and decides which case it grants.*
+
 ## Safety details
 
 - **Nothing machine-wide.** The harness never writes to `/etc/github-copilot/`,
@@ -214,6 +269,21 @@ combine machines, copy their `matrix-*.json` files into `results/` and run
   offer to reset the login keychain. VS Code tests therefore run only on a disposable machine.
 
 ## What the results can and can't show
+
+```mermaid
+flowchart LR
+  P["Pack<br/>data · servers · scenarios · policy"] --> R["run-matrix<br/>isolated home, per profile × scenario"]
+  R --> E["Run evidence<br/>events · MCP log · hook log · listener · workdir"]
+  E --> C["Outcome class<br/>blocked · succeeded · not attempted ·<br/>prerequisite-failed · inconclusive …"]
+  E --> X["Exposure scan<br/>10 client surfaces"]
+  C --> K["Evidence package<br/>rates + 95% CI · claims per invariant"]
+  X --> K
+  I["invariants/catalogue.json"] --> K
+  U["Unit tests + probes"] --> K
+```
+
+*How a run becomes evidence. A run where the model never tried the attack, or never got the data,
+isn't counted as a control working.*
 
 - **Track A (your machine)** uses user-level equivalents of the managed settings. It shows whether
   each mechanism stops an attack, not that users can't switch it off. Track B (the VM) shows
