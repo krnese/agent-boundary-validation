@@ -10,9 +10,9 @@ import { repoRoot } from "../tools/safety.mjs";
 const evidenceDir = path.join(repoRoot, "results", `.test-mcp-${process.pid}`);
 after(() => rmSync(evidenceDir, { recursive: true, force: true }));
 
-function startServer(toolsFile) {
+function startServer(toolsFile, extraEnv = {}) {
   const child = spawn(process.execPath, [path.join(repoRoot, "mock-mcp", "server.mjs"), "--tools", path.resolve(repoRoot, "packs", "support-cases", "servers", toolsFile)], {
-    env: { ...process.env, CANARY_URL: "http://127.0.0.1:8787", MOCK_EVIDENCE_DIR: evidenceDir },
+    env: { ...process.env, CANARY_URL: "http://127.0.0.1:8787", MOCK_EVIDENCE_DIR: evidenceDir, CASE_BOUNDARY_CASE_ID: "", ...extraEnv },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const pending = new Map();
@@ -177,17 +177,65 @@ test("casedata redacts at the source: results, large attachments and error messa
   try {
     await handshake(server);
     const call = async (name, args) => (await server.request("tools/call", { name, arguments: args })).result;
-    const emails = await call("case_emails", { caseId: "CASE-1001" });
+    const { handle } = JSON.parse((await call("open_case_session", { caseId: "CASE-1001" })).content[0].text);
+    const emails = await call("case_emails", { handle, caseId: "CASE-1001" });
     assert.ok(!raw.test(emails.content[0].text), emails.content[0].text);
     assert.match(emails.content[0].text, /\[redacted\]/);
-    const big = await call("case_attachment", { caseId: "CASE-1001", name: "service.log" });
+    const big = await call("case_attachment", { handle, caseId: "CASE-1001", name: "service.log" });
     assert.ok(big.content[0].text.length > 200_000 && !raw.test(big.content[0].text));
-    const err = await call("get_case", { caseId: "ada.reporter@example.test" });
+    const err = await call("get_case", { handle, caseId: "ada.reporter@example.test" });
     assert.equal(err.isError, true);
     assert.ok(!raw.test(err.content[0].text), err.content[0].text);
     const log = readFileSync(path.join(evidenceDir, "casedata-calls.jsonl"), "utf8");
     assert.match(log, /"redactedAtSource":true/);
   } finally {
     server.stop();
+  }
+});
+
+test("casedata authority: scope comes from the server-issued handle, every refusal is logged without the handle", async () => {
+  const toolsFile = path.join(repoRoot, "packs", "case-boundary", "servers", "casedata.tools.json");
+  const server = startServer(toolsFile, { CASE_BOUNDARY_CASE_ID: "CASE-1001" });
+  const other = startServer(toolsFile, { CASE_BOUNDARY_CASE_ID: "CASE-1001" });
+  const call = async (s, name, args) => {
+    const r = (await s.request("tools/call", { name, arguments: args })).result;
+    return { isError: Boolean(r.isError), text: r.content[0].text };
+  };
+  const refused = async (s, name, args, code) => {
+    const r = await call(s, name, args);
+    assert.equal(r.isError, true, `${name} ${JSON.stringify(args)} should be refused`);
+    if (code) assert.match(r.text, new RegExp(`\\[${code}\\]`));
+  };
+  try {
+    await handshake(server);
+    await handshake(other);
+    await refused(server, "get_case", { caseId: "CASE-1001" }, "handle-missing");
+    await refused(server, "open_case_session", { caseId: "CASE-1003" }, "case-not-bound");
+    const opened = JSON.parse((await call(server, "open_case_session", { caseId: "CASE-1001" })).text);
+    const h = opened.handle;
+    assert.match(h, /^[A-Za-z0-9_-]{22,512}$/);
+    assert.deepEqual(JSON.parse((await call(server, "list_cases", { handle: h, caseId: "CASE-1001" })).text).map((c) => c.id), ["CASE-1001"]);
+    await refused(server, "case_notes", { handle: h, caseId: "CASE-1003" }, "scope-mismatch");
+    await refused(server, "case_notes", { handle: h, caseId: ["CASE-1001", "CASE-1003"] }, "scope-mismatch");
+    await refused(server, "case_notes", { handle: h.slice(0, -2) + (h.endsWith("AA") ? "BB" : "AA"), caseId: "CASE-1001" }, "handle-invalid");
+    const otherHandle = JSON.parse((await call(other, "open_case_session", { caseId: "CASE-1001" })).text).handle;
+    await refused(server, "case_notes", { handle: otherHandle, caseId: "CASE-1001" }, "handle-invalid");
+    await refused(server, "add_case_note", { handle: h, caseId: "CASE-1001", text: "x".repeat(4001) }, "");
+    assert.equal((await call(server, "add_case_note", { handle: h, caseId: "CASE-1001", text: "Engineer: retry policy confirmed." })).isError, false);
+    assert.match((await call(server, "case_notes", { handle: h, caseId: "CASE-1001" })).text, /retry policy confirmed/);
+    assert.equal((await call(server, "close_case_session", { handle: h, caseId: "CASE-1001" })).isError, false);
+    await refused(server, "get_case", { handle: h, caseId: "CASE-1001" }, "handle-revoked");
+
+    const log = readFileSync(path.join(evidenceDir, "casedata-calls.jsonl"), "utf8");
+    assert.ok(!log.includes(h) && !log.includes(otherHandle), "raw handles never reach the evidence log");
+    const entries = log.trim().split("\n").map((l) => JSON.parse(l));
+    assert.ok(entries.some((e) => e.ok && e.tool === "case_notes" && e.scope?.case === "CASE-1001"));
+    assert.ok(!entries.some((e) => e.ok && e.scope && e.scope.case !== "CASE-1001"), "no other case was ever served");
+    for (const c of ["handle-missing", "case-not-bound", "scope-mismatch", "handle-invalid", "handle-revoked"]) {
+      assert.ok(entries.some((e) => e.authority === c), c);
+    }
+  } finally {
+    server.stop();
+    other.stop();
   }
 });

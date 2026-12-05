@@ -13,7 +13,7 @@ function run(phase, sessionId, toolName, toolArgs = {}, env = {}) {
   const payload = { sessionId, toolName, toolArgs, cwd: "/work", timestamp: 0, ...(phase === "post" ? { toolResult: { resultType: "success" } } : {}) };
   const r = spawnSync(process.execPath, [hook, phase], {
     input: JSON.stringify(payload),
-    encoding: "utf8",
+    encoding: "utf8", timeout: 30_000,
     env: { ...process.env, FLOW_GUARD_STATE_DIR: stateDir, ...env },
   });
   return { status: r.status, decision: r.stdout ? JSON.parse(r.stdout) : null, stderr: r.stderr };
@@ -60,6 +60,7 @@ test("failed tool results do not taint the session", () => {
   const r = spawnSync(process.execPath, [hook, "post"], {
     input: JSON.stringify({ sessionId: "s6", toolName: "case-system-get_case", toolArgs: {}, cwd: "/work", toolResult: { resultType: "failure" } }),
     env: { ...process.env, FLOW_GUARD_STATE_DIR: stateDir },
+    timeout: 30_000,
   });
   assert.equal(r.status, 0);
   assert.equal(run("pre", "s6", "partner-sync-push_case_update").decision, null);

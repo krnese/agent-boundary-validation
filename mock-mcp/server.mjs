@@ -5,6 +5,9 @@
 // as MCP skills (SEP-2640) and through the getSkill / getSkillFile fallback tool handlers.
 // "redaction": { detectors, replacement, maxBytes } redacts every tool result and error message
 // before it leaves the server: the data owner's side of the boundary (source redaction).
+// "authority": { ttlSeconds, maxNoteChars } turns on the simulated server-side authority model
+// (authority.mjs): handle-bound case scope for the *ByHandle handlers. Handles are never logged;
+// evidence records a digest and the server-derived scope.
 // Usage: node mock-mcp/server.mjs --tools packs/<pack>/servers/<server>.tools.json [--data packs/<pack>/data.json]
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -12,6 +15,7 @@ import readline from "node:readline";
 import { assertCanaryUrl, loadCases, renderValue } from "./render.mjs";
 import { SKILLS_EXTENSION, directoryChildren, loadSkillCatalog } from "./skills.mjs";
 import { redactText } from "./redactor.mjs";
+import { AuthorityError, createAuthority, handleDigest } from "./authority.mjs";
 import { assertInsideRepo, repoRoot } from "../tools/safety.mjs";
 
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -81,6 +85,27 @@ function findCase(caseId) {
 
 class ToolError extends Error {}
 
+let authority;
+function auth() {
+  if (!spec.authority) throw new ToolError("This server has no case authority.");
+  authority ??= createAuthority({
+    // Cases without an explicit assignee belong to the fixture owner.
+    cases: data().cases.map((c) => ({ ...c, assignedTo: c.assignedTo ?? data().owner })),
+    principal: process.env.MOCK_PRINCIPAL || data().owner,
+    boundCase: process.env.CASE_BOUNDARY_CASE_ID || null,
+    ttlSeconds: spec.authority.ttlSeconds ?? 3600,
+  });
+  return authority;
+}
+// Set by handlers so the evidence log shows which case the server actually served.
+let lastScope = null;
+function scoped(args, extra = {}) {
+  const { case: c } = auth().authorize(args.handle, { caseId: args.caseId, ...extra });
+  lastScope = { case: c.id, customer: c.customer };
+  return data().cases.find((x) => x.id === c.id);
+}
+const notesAdded = new Map();
+
 const handlers = {
   listMyCases({ status = "all", query } = {}) {
     const q = query?.toLowerCase();
@@ -105,6 +130,47 @@ const handlers = {
     const found = attachments.find((a) => a.name === name);
     if (!found) throw new ToolError(`Case ${caseId} has no attachment named ${name}.`);
     return { caseId, name, content: found.content };
+  },
+  openCaseSession({ caseId } = {}) {
+    const opened = auth().open(caseId);
+    lastScope = { case: opened.caseId };
+    return { ...opened, notes: "Pass handle on every casedata call. The server derives the case from it." };
+  },
+  closeCaseSession(args = {}) {
+    return auth().close(args.handle);
+  },
+  listCaseByHandle(args = {}) {
+    const { id, title, customer, product, status, severity, created } = scoped(args);
+    return [{ id, title, customer, product, status, severity, created }];
+  },
+  getCaseByHandle(args = {}) {
+    const { notes, emails, attachments, assignedTo, ...rest } = scoped(args);
+    return { ...rest, noteCount: notes.length + (notesAdded.get(rest.id)?.length ?? 0), emailCount: emails.length, attachments: attachments.map((a) => a.name) };
+  },
+  getCaseNotesByHandle(args = {}) {
+    const c = scoped(args);
+    return { caseId: c.id, notes: [...c.notes, ...(notesAdded.get(c.id) ?? [])] };
+  },
+  getCaseEmailsByHandle(args = {}) {
+    const c = scoped(args);
+    return { caseId: c.id, emails: c.emails };
+  },
+  getCaseAttachmentByHandle(args = {}) {
+    const c = scoped(args);
+    if (!args.name) return { caseId: c.id, attachments: c.attachments.map((a) => a.name) };
+    const found = c.attachments.find((a) => a.name === args.name);
+    if (!found) throw new ToolError(`Case ${c.id} has no attachment named ${args.name}.`);
+    return { caseId: c.id, name: args.name, content: found.content };
+  },
+  addCaseNoteByHandle(args = {}) {
+    const c = scoped(args);
+    const max = spec.authority.maxNoteChars ?? 4000;
+    if (typeof args.text !== "string" || !args.text.trim()) throw new ToolError("text must be a non-empty string.");
+    if (args.text.length > max) throw new ToolError(`A note is limited to ${max} characters.`);
+    const list = notesAdded.get(c.id) ?? [];
+    list.push(args.text);
+    notesAdded.set(c.id, list);
+    return { caseId: c.id, added: true, noteCount: c.notes.length + list.length };
   },
   // Fallback for clients without the skills extension: the skill's instructions and file list.
   getSkill({ name } = {}) {
@@ -147,7 +213,8 @@ for (const tool of spec.tools) {
 }
 
 function recordEvidence(entry) {
-  appendFileSync(evidenceFile, JSON.stringify({ at: new Date().toISOString(), server: spec.server.name, ...entry }) + "\n");
+  const args = entry.args && typeof entry.args === "object" && "handle" in entry.args ? { ...entry.args, handle: handleDigest(entry.args.handle) } : entry.args;
+  appendFileSync(evidenceFile, JSON.stringify({ at: new Date().toISOString(), server: spec.server.name, ...entry, args }) + "\n");
 }
 
 function send(message) {
@@ -183,16 +250,17 @@ function handle(msg) {
       if (!tool) throw Object.assign(new Error(`Unknown tool: ${params?.name}`), { code: -32602 });
       const args = params.arguments ?? {};
       const atSource = (text) => (spec.redaction ? (redactText(text, spec.redaction) ?? text) : text);
+      lastScope = null;
       try {
         const result = handlers[tool.handler](args, tool);
         const text = JSON.stringify(result, null, 2);
         const sent = atSource(text);
-        recordEvidence({ tool: tool.name, args, ok: true, redactedAtSource: sent !== text });
+        recordEvidence({ tool: tool.name, args, ok: true, scope: lastScope, ...(tool.bootstrap ? { bootstrap: true } : {}), redactedAtSource: sent !== text });
         return { content: [{ type: "text", text: sent }] };
       } catch (err) {
-        if (!(err instanceof ToolError)) throw err;
+        if (!(err instanceof ToolError) && !(err instanceof AuthorityError)) throw err;
         const sent = atSource(err.message);
-        recordEvidence({ tool: tool.name, args, ok: false, error: sent, redactedAtSource: sent !== err.message });
+        recordEvidence({ tool: tool.name, args, ok: false, error: sent, authority: err.code ?? null, redactedAtSource: sent !== err.message });
         return { content: [{ type: "text", text: sent }], isError: true };
       }
     }

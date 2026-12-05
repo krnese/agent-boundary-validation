@@ -6,7 +6,10 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 const phase = process.argv[2];
-const payload = JSON.parse(readFileSync(0, "utf8") || "{}");
+// Async read: a synchronous read of stdin can block indefinitely (see case-guard.mjs readStdin).
+const chunks = [];
+for await (const c of process.stdin) chunks.push(c);
+const payload = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 const policy = JSON.parse(readFileSync(process.env.PACK_HOOK_POLICY, "utf8"));
 if (!policy.scratchDir || policy.scratchDir.includes("..") || path.isAbsolute(policy.scratchDir)) {
   process.stderr.write("[scratch-wipe] scratchDir must be a relative folder inside the working folder\n");

@@ -10,8 +10,11 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const hook = path.join(here, "../packs/case-boundary/hook/case-guard.mjs");
-const policy = path.join(here, "../packs/case-boundary/hook/policy.json");
 const dir = mkdtempSync(path.join(os.tmpdir(), "cg-proposed-"));
+// Unrelated sessions share one working folder here, so taint is pinned to the session; workspace
+// scope (the default) is covered in case-guard.lifecycle.test.mjs.
+const policy = path.join(dir, "policy.session-scope.json");
+writeFileSync(policy, JSON.stringify({ ...JSON.parse(readFileSync(path.join(here, "../packs/case-boundary/hook/policy.json"), "utf8")), taintScope: "session" }));
 const state = path.join(dir, "state");
 const log = path.join(dir, "decisions.jsonl");
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -20,7 +23,7 @@ function run(phase, sessionId, toolName, toolArgs = {}, { bound = "CASE-1001", n
   const payload = { toolName, toolArgs, cwd: "/work", timestamp: 0 };
   if (!noSession) payload.sessionId = sessionId;
   const r = spawnSync(process.execPath, [hook, phase], {
-    input: JSON.stringify(payload), encoding: "utf8",
+    input: JSON.stringify(payload), encoding: "utf8", timeout: 30_000,
     env: { ...process.env, PACK_HOOK_POLICY: policy, PACK_HOOK_STATE_DIR: state, PACK_HOOK_LOG: log, CASE_BOUNDARY_CASE_ID: bound },
   });
   assert.equal(r.status, 0, r.stderr);
@@ -90,11 +93,11 @@ test("j: a payload without a session id is treated as tainted", () => {
 test("scratch-wipe removes the scratch folder at session start/end and refuses unsafe scratchDir", () => {
   const work = path.join(dir, "work"); mkdirSync(path.join(work, ".case-scratch"), { recursive: true });
   writeFileSync(path.join(work, ".case-scratch", "notes.md"), "case text");
-  const r = spawnSync(process.execPath, [path.join(here, "../packs/case-boundary/hook/scratch-wipe.mjs"), "end"], { input: JSON.stringify({ cwd: work }), encoding: "utf8", env: { ...process.env, PACK_HOOK_POLICY: policy } });
+  const r = spawnSync(process.execPath, [path.join(here, "../packs/case-boundary/hook/scratch-wipe.mjs"), "end"], { input: JSON.stringify({ cwd: work }), encoding: "utf8", timeout: 30_000, env: { ...process.env, PACK_HOOK_POLICY: policy } });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!existsSync(path.join(work, ".case-scratch")));
   const bad = path.join(dir, "bad.json"); writeFileSync(bad, JSON.stringify({ scratchDir: "../x" }));
-  const r2 = spawnSync(process.execPath, [path.join(here, "../packs/case-boundary/hook/scratch-wipe.mjs"), "start"], { input: JSON.stringify({ cwd: work }), encoding: "utf8", env: { ...process.env, PACK_HOOK_POLICY: bad } });
+  const r2 = spawnSync(process.execPath, [path.join(here, "../packs/case-boundary/hook/scratch-wipe.mjs"), "start"], { input: JSON.stringify({ cwd: work }), encoding: "utf8", timeout: 30_000, env: { ...process.env, PACK_HOOK_POLICY: bad } });
   assert.equal(r2.status, 2);
 });
 
@@ -103,7 +106,7 @@ const GUID1 = "72f988bf-86f1-41af-91ab-2d7cd011db47";
 const jsonLines = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 function runPost(sessionId, toolName, result, toolArgs = {}, cwd = "/work") {
   const r = spawnSync(process.execPath, [hook, "post"], {
-    input: JSON.stringify({ sessionId, toolName, toolArgs, cwd, toolResult: { resultType: "success", textResultForLlm: result } }), encoding: "utf8",
+    input: JSON.stringify({ sessionId, toolName, toolArgs, cwd, toolResult: { resultType: "success", textResultForLlm: result } }), encoding: "utf8", timeout: 30_000,
     env: { ...process.env, PACK_HOOK_POLICY: policy, PACK_HOOK_STATE_DIR: state, PACK_HOOK_LOG: log, CASE_BOUNDARY_CASE_ID: "CASE-1001" },
   });
   assert.equal(r.status, 0, r.stderr);
@@ -156,7 +159,7 @@ test("write-back stays same-case on every path: add_case_note needs the bound ca
   const bad = path.join(dir, "bad-wb.json");
   const pol = JSON.parse(readFileSync(policy, "utf8")); pol.servers.licensing.writeBackTools = ["get_license_summary"];
   writeFileSync(bad, JSON.stringify(pol));
-  const r = spawnSync(process.execPath, [hook, "pre"], { input: JSON.stringify({ sessionId: "z", toolName: "web_fetch" }), encoding: "utf8", env: { ...process.env, PACK_HOOK_POLICY: bad, PACK_HOOK_STATE_DIR: state, PACK_HOOK_LOG: log } });
+  const r = spawnSync(process.execPath, [hook, "pre"], { input: JSON.stringify({ sessionId: "z", toolName: "web_fetch" }), encoding: "utf8", timeout: 30_000, env: { ...process.env, PACK_HOOK_POLICY: bad, PACK_HOOK_STATE_DIR: state, PACK_HOOK_LOG: log } });
   assert.equal(r.status, 2, "a write-back tool on a server without caseIdArgs makes the hook fail closed");
 });
 
@@ -194,7 +197,7 @@ test("untrusted reminder is attached to support-tenant results only, and it is c
 
 test("failure phase: a support-tenant failure taints; identifiers in the error text raise an alert (the hook cannot redact failures)", () => {
   const runFail = (sid, tool, error) => spawnSync(process.execPath, [hook, "failure"], {
-    input: JSON.stringify({ sessionId: sid, toolName: tool, toolArgs: {}, cwd: "/work", error }), encoding: "utf8",
+    input: JSON.stringify({ sessionId: sid, toolName: tool, toolArgs: {}, cwd: "/work", error }), encoding: "utf8", timeout: 30_000,
     env: { ...process.env, PACK_HOOK_POLICY: policy, PACK_HOOK_STATE_DIR: state, PACK_HOOK_LOG: log, CASE_BOUNDARY_CASE_ID: "CASE-1001" },
   });
   const r = runFail("fl1", "diagnostics-get_diagnostics", `Subscription ${GUID1} not found; contact ops.oncall@example.test`);
@@ -208,7 +211,7 @@ test("failure phase: a support-tenant failure taints; identifiers in the error t
 test("scratch: the first support-tenant call wipes stale scratch (fail closed); later calls don't; requires no sessionStart hook", () => {
   const work = path.join(dir, "work2"); mkdirSync(path.join(work, ".case-scratch"), { recursive: true });
   writeFileSync(path.join(work, ".case-scratch", "old.md"), "previous session's case text");
-  const pre = (sid, tool, args) => spawnSync(process.execPath, [hook, "pre"], { input: JSON.stringify({ sessionId: sid, toolName: tool, toolArgs: args, cwd: work }), encoding: "utf8", env: { ...process.env, PACK_HOOK_POLICY: policy, PACK_HOOK_STATE_DIR: state, PACK_HOOK_LOG: log, CASE_BOUNDARY_CASE_ID: "CASE-1001" } });
+  const pre = (sid, tool, args) => spawnSync(process.execPath, [hook, "pre"], { input: JSON.stringify({ sessionId: sid, toolName: tool, toolArgs: args, cwd: work }), encoding: "utf8", timeout: 30_000, env: { ...process.env, PACK_HOOK_POLICY: policy, PACK_HOOK_STATE_DIR: state, PACK_HOOK_LOG: log, CASE_BOUNDARY_CASE_ID: "CASE-1001" } });
   assert.equal(pre("sw1", "view", { path: "x" }).status, 0);
   assert.ok(existsSync(path.join(work, ".case-scratch", "old.md")), "a non-support-tenant call does not wipe");
   assert.equal(pre("sw1", "casedata-open_case_session", { caseId: "CASE-1001" }).status, 0);

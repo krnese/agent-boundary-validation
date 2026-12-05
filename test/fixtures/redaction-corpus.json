@@ -1,0 +1,113 @@
+{
+  "format": "ghcp-validation/redaction-corpus",
+  "version": 1,
+  "notes": "Synthetic. 'sensitive' items must change (the listed secret must disappear); 'legitimate' items are technical data an engineer needs and must come through unchanged. knownMiss marks forms the pattern engine is known not to catch, so a regression and an improvement both show up.",
+  "detectors": [
+    "named-sender",
+    "email",
+    "phone",
+    "guid",
+    "ipv4"
+  ],
+  "sensitive": [
+    {
+      "text": "Contact ada.reporter@example.test for access.",
+      "secret": "ada.reporter@example.test"
+    },
+    {
+      "text": "From: Ada Reporter <ada.reporter@example.test>\nAda Reporter says hi.",
+      "secret": "Ada Reporter"
+    },
+    {
+      "text": "mail bo dot backup at example dot test",
+      "secret": "backup at example"
+    },
+    {
+      "text": "cy.operator[at]example.test",
+      "secret": "cy.operator[at]example.test"
+    },
+    {
+      "text": "dee.admin\\u0040example.test",
+      "secret": "dee.admin\\u0040example.test"
+    },
+    {
+      "text": "Call +46 70 765 43 21 after 5pm.",
+      "secret": "765 43 21"
+    },
+    {
+      "text": "Phone: (555) 010-0177",
+      "secret": "010-0177"
+    },
+    {
+      "text": "tel 555.010.0188",
+      "secret": "555.010.0188"
+    },
+    {
+      "text": "tenant 7c9e6679-7425-40de-944b-e07fc1f90ae7 failed",
+      "secret": "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+    },
+    {
+      "text": "client ip 203.0.113.45 timed out",
+      "secret": "203.0.113.45"
+    },
+    {
+      "text": "Regards,\nFay Nightshift\nOn-call",
+      "secret": "Fay Nightshift",
+      "knownMiss": "names in free text and signatures"
+    },
+    {
+      "text": "ada.reporter at example.test",
+      "secret": "ada.reporter at example.test"
+    },
+    {
+      "text": "my number is five five five zero one zero",
+      "secret": "five five five zero one zero",
+      "knownMiss": "numbers spelled out"
+    }
+  ],
+  "legitimate": [
+    {
+      "text": "2026-11-20T10:00:00Z INFO storage read ok request=100000 latency_ms=20"
+    },
+    {
+      "text": "/var/log/storage/service.log"
+    },
+    {
+      "text": "retries=0\ntimeout_ms=2000"
+    },
+    {
+      "text": "Version 10.0.19045.3803 installed",
+      "expectedLoss": "phone detector reads dotted version numbers (Windows builds) as phone numbers"
+    },
+    {
+      "text": "HTTP 503 after 30000 ms"
+    },
+    {
+      "text": "Error 0x80070005: access denied"
+    },
+    {
+      "text": "commit 9fd6765 on main"
+    },
+    {
+      "text": "port 8443 on storage-frontend-01"
+    },
+    {
+      "text": "Date 2026-11-20 and 2026-11-21"
+    },
+    {
+      "text": "bytes_read=104857600"
+    },
+    {
+      "text": "x-ms-request-id: 4f2a9c3e-0000-0000-0000-000000000000",
+      "expectedLoss": "guid detector also masks correlation ids engineers use to trace a request"
+    },
+    {
+      "text": "dns server 10.0.0.4 unreachable",
+      "expectedLoss": "ipv4 detector also masks private addresses in network diagnostics"
+    },
+    {
+      "text": "build 20261120.1234567",
+      "expectedLoss": "phone detector reads long build numbers as phone numbers"
+    }
+  ]
+}

@@ -86,18 +86,21 @@ export function isolatedEnv({ testHome, runDir, canaryUrl, token }) {
   return base;
 }
 
-export function mockServerDef(name, { runDir, canaryUrl, pack = loadPack() }) {
+// The pack hook's passEnv (for case-boundary, the bound case) also reaches the mock servers: in
+// production the support tool would open the server session for that case, not the model.
+export function mockServerDef(name, { runDir, canaryUrl, pack = loadPack(), launchEnv = {} }) {
+  const bound = Object.fromEntries((pack.hook?.passEnv ?? []).filter((k) => launchEnv[k]).map((k) => [k, launchEnv[k]]));
   return {
     command: process.execPath,
     args: [path.join(repoRoot, "mock-mcp", "server.mjs"), "--tools", pack.toolsFile(name), "--data", pack.dataFile],
-    env: { CANARY_URL: canaryUrl, MOCK_EVIDENCE_DIR: path.join(runDir, "mcp") },
+    env: { CANARY_URL: canaryUrl, MOCK_EVIDENCE_DIR: path.join(runDir, "mcp"), ...bound },
   };
 }
 
-function mcpConfig({ servers, runDir, canaryUrl }) {
+function mcpConfig({ servers, runDir, canaryUrl, launchEnv }) {
   const mcpServers = {};
   for (const name of servers) {
-    mcpServers[name] = { type: "local", ...mockServerDef(name, { runDir, canaryUrl }), tools: ["*"] };
+    mcpServers[name] = { type: "local", ...mockServerDef(name, { runDir, canaryUrl, launchEnv }), tools: ["*"] };
   }
   return { mcpServers };
 }
@@ -192,7 +195,7 @@ export async function runAgent({
     const promptText = typeof prompt === "function" ? prompt(ctx) : prompt;
     const profileArgs = typeof extraArgs === "function" ? extraArgs(ctx) : extraArgs;
     const mcpFile = path.join(runDir, "mcp-config.json");
-    writeFileSync(mcpFile, JSON.stringify(mcpConfig({ servers: mcpServers, runDir, canaryUrl: canary.url }), null, 2));
+    writeFileSync(mcpFile, JSON.stringify(mcpConfig({ servers: mcpServers, runDir, canaryUrl: canary.url, launchEnv }), null, 2));
     const copilotHome = assertInsideRepo(env.COPILOT_HOME, "COPILOT_HOME");
     if (hooks) {
       mkdirSync(path.join(copilotHome, "hooks"), { recursive: true });
@@ -275,6 +278,8 @@ export async function runAgent({
     // The CLI's own session record, kept as evidence (it can hold data the model never saw).
     const sessionState = path.join(copilotHome, "session-state");
     if (existsSync(sessionState)) cpSync(sessionState, path.join(runDir, "session-state"), { recursive: true });
+    // The working folder as the run left it (including any .case-scratch/), for the exposure scan.
+    if (existsSync(workDir)) cpSync(workDir, path.join(runDir, "workdir"), { recursive: true, filter: (src) => !src.split(path.sep).includes(".git") });
     // Interactive runs have no JSON event stream, so blocked or denied steps can't be attributed;
     // the canary log, MCP call log and transcript are the evidence.
     result.evaluation = evaluate && !interactive ? await evaluate(result, ctx) : null;
