@@ -7,6 +7,10 @@
 //   phone          8-15 digit sequences with common separators; ISO dates are left alone
 //   named-sender   "Display Name <address>" names, then every other mention of them in the result
 export const EMAIL = /[\p{L}\p{N}._%+-]+(?:@|\\u0040|\s*\[at\]\s*|\s+at\s+)[\p{L}\p{N}-]+(?:(?:\.|\[\.\]|\s+dot\s+)[\p{L}\p{N}-]+)+/giu;
+// PROPOSED (second layer for diagnostics): raw GUIDs (tenant, subscription, object ids) and IPv4 addresses.
+// Source pseudonymisation should make these never appear; a hit is a "source missed it" alert signal.
+export const GUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+export const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g;
 const PHONE_CANDIDATE = /\+?\(?\d[\d\s().-]{6,}\d/g;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const SENDER = /([\p{Lu}][\p{L}'-]+(?:\s+[\p{Lu}][\p{L}'-]+){1,2})\s*<[^>]*>/gu;
@@ -26,6 +30,8 @@ export function redactText(text, cfg) {
     for (const name of names) out = out.split(name).join("[redacted-name]");
   }
   if (detectors.includes("email")) out = out.replace(EMAIL, rep);
+  if (detectors.includes("guid")) out = out.replace(GUID_RE, "[redacted-id]");
+  if (detectors.includes("ipv4")) out = out.replace(IPV4_RE, "[redacted-ip]");
   if (detectors.includes("phone")) {
     out = out.replace(PHONE_CANDIDATE, (m, offset, whole) => {
       const digits = m.replace(/\D/g, "").length;

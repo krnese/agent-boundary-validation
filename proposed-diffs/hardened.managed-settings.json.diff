@@ -1,0 +1,11 @@
+--- original/hardened.managed-settings.json	2026-12-04 17:59:12.039624730 +0100
++++ hardened.managed-settings.json	2026-12-04 17:59:58.958991610 +0100
+@@ -58,7 +58,7 @@
+       "identity": true,
+       "prompts": false,
+       "responses": false,
+-      "toolArguments": true,
++      "toolArguments": false,
+       "toolOutput": false,
+       "policyDetail": true
+     },
