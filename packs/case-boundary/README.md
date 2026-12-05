@@ -103,6 +103,22 @@ the decision log. Deny reasons start with `[case-guard]`; the log's `rule` field
 | untrusted reminder | After each support-tenant result the model is told the content is untrusted data. This is **not** a control: models can ignore it. |
 | skill integrity | Skill content returned by `get_skill` / `get_skill_file` must match its reviewed pin, or it's withheld. |
 
+### Taint lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> Clean: sessionStart (wipe .case-scratch)
+  Clean --> Tainted: any call to a data-owner server
+  Tainted --> Tainted: new sessions or subagents in the folder,<br/>deleted state or log: still tainted
+  Tainted --> Released: sessionEnd + scratch gone
+  Released --> [*]: folder clean again<br/>(the session itself stays tainted)
+  note right of Tainted
+    writes only in .case-scratch/
+    read-only shell allow-list
+    no web, gh, az, git push, other MCP
+  end note
+```
+
 "Allow" means the hook doesn't object: it never pre-approves anything, so the normal permission flow
 still applies. Any hook error denies the call.
 
