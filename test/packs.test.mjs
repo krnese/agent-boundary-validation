@@ -46,5 +46,5 @@ test("case-boundary wires every lifecycle event, and the managed hook file runs 
     sessionEnd: ["scratch-wipe.mjs end", "case-guard.mjs end"],
   });
   const managed = hookConfig(pack, { node: "/n", env: {}, place: (s, main) => path.join("/lib", main ? "pack-hook.mjs" : path.basename(s)) });
-  assert.deepEqual(managed.hooks.sessionEnd.map((e) => e.args.join(" ")), ["/lib/scratch-wipe.mjs end", "/lib/pack-hook.mjs end"]);
+  assert.deepEqual(managed.hooks.sessionEnd.map((e) => e.args.join(" ")), [`${path.join("/lib", "scratch-wipe.mjs")} end`, `${path.join("/lib", "pack-hook.mjs")} end`]);
 });

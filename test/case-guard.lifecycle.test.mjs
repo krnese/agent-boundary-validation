@@ -60,14 +60,17 @@ test("sessionEnd releases only its own folder mark, only after scratch is gone, 
   m.end("s1");
   assert.ok(denied(m.web("new-1")), "s2 is still open in this folder");
 
-  mkdirSync(path.join(work, ".case-scratch"), { recursive: true });
-  chmodSync(work, 0o555); // scratch can't be removed: the end phase must keep the mark
-  try {
-    m.run("wipe-end", "s2");
-    assert.equal(m.run("end", "s2").status, 0);
-    assert.ok(denied(m.web("new-1")), "scratch left behind keeps the folder tainted");
-  } finally {
-    chmodSync(work, 0o755);
+  // chmod can't make a folder undeletable on Windows, so this part runs on macOS and Linux only.
+  if (process.platform !== "win32") {
+    mkdirSync(path.join(work, ".case-scratch"), { recursive: true });
+    chmodSync(work, 0o555); // scratch can't be removed: the end phase must keep the mark
+    try {
+      m.run("wipe-end", "s2");
+      assert.equal(m.run("end", "s2").status, 0);
+      assert.ok(denied(m.web("new-1")), "scratch left behind keeps the folder tainted");
+    } finally {
+      chmodSync(work, 0o755);
+    }
   }
   m.end("s2");
   assert.ok(!existsSync(path.join(work, ".case-scratch")));
@@ -75,7 +78,7 @@ test("sessionEnd releases only its own folder mark, only after scratch is gone, 
   assert.ok(denied(m.web("s1")) && denied(m.web("s2")), "a resumed session stays tainted");
   const log = readFileSync(m.log, "utf8");
   assert.match(log, /"rule":"end:workspace-released"/);
-  assert.match(log, /"rule":"end:scratch-left"/);
+  if (process.platform !== "win32") assert.match(log, /"rule":"end:scratch-left"/);
 });
 
 test("taint survives an out-of-band deletion of the state folder (the decision log is a second record)", () => {
@@ -131,7 +134,7 @@ test("fail closed: malformed or wildcard policy, missing environment and bad pay
   assert.equal(m.run("bogus", "f1", "web_fetch").status, 2);
 });
 
-test("fail closed: a support-tenant read is denied when the taint can't be recorded", { skip: process.getuid?.() === 0 && "root ignores permissions" }, () => {
+test("fail closed: a support-tenant read is denied when the taint can't be recorded", { skip: (process.getuid?.() === 0 && "root ignores permissions") || (process.platform === "win32" && "chmod doesn't make folders read-only on Windows") }, () => {
   const m = machine("ro");
   mkdirSync(m.state, { recursive: true });
   chmodSync(m.state, 0o555);
