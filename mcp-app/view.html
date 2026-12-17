@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Boundary Manager</title>
+<style>
+  :root { color-scheme:light dark; font:14px/1.5 var(--font-sans,system-ui); color:var(--color-text-primary,CanvasText); --line:var(--color-border-secondary,GrayText); --accent:light-dark(#045c54,#6ed8c2) }
+  body { margin:0 auto; max-width:900px; padding:16px }
+  h1,h2,p { margin:0 0 8px } h1 { font-size:21px } h2 { font-size:16px }
+  header,.row { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+  header { justify-content:space-between } section { border-top:1px solid var(--line); padding:14px 0 }
+  small,summary { color:var(--accent); font-weight:600 } summary { cursor:pointer }
+  button,input,select { font:inherit; border-radius:6px; padding:6px 10px; border:1px solid var(--line); color:inherit; background:transparent }
+  button { cursor:pointer } button.primary { background:var(--accent); color:light-dark(white,#12201e); font-weight:600 }
+  button:disabled { opacity:.5; cursor:default }
+  label { display:block; margin:6px 0 } input[type=text] { width:95%; box-sizing:border-box }
+  pre { font-size:12px; padding:10px; overflow:auto; max-height:230px; background:color-mix(in srgb,currentColor 6%,transparent) }
+  p,div { overflow-wrap:anywhere } [hidden] { display:none!important }
+  #status { position:sticky; bottom:0; background:var(--color-background-primary,Canvas); padding:8px 0; font-weight:600 }
+  #status.error { color:light-dark(#ab2424,#ffa89e) }
+</style>
+<header><h1>Boundary Manager</h1><button id="refresh">Refresh</button></header>
+<small id="mode">Connecting to local server…</small>
+<p id="root"></p>
+<section>
+  <h2>01 &nbsp; Inspect the checkout</h2>
+  <div id="sources"></div>
+  <p id="hooks"></p>
+  <details><summary>Managed settings · presence only</summary><div id="managed"></div></details>
+  <p>Local declarations only. User and plugin servers, server policy and effective enforcement are not verified.</p>
+</section>
+<section>
+  <h2>02 &nbsp; Choose additional restrictions</h2>
+  <p>No existing hook, MCP entry or managed setting will be edited. No tools are granted permission.</p>
+  <form id="rules">
+    <label>Profile
+      <select id="profile">
+        <option value="custom">Selected tool denials</option>
+        <option value="review">Review only · disposable workspace</option>
+      </select>
+    </label>
+    <div id="custom">
+      <div class="row">
+        <label><input type="checkbox" value="shell"> Shell</label>
+        <label><input type="checkbox" value="edit"> File edits</label>
+        <label><input type="checkbox" value="web"> Web tools</label>
+      </div>
+      <label>Additional exact tool names, comma separated
+        <input type="text" id="extra" placeholder="example-write, demo-upload">
+      </label>
+      <p>Matches listed tool names only, not equivalent actions. Verify names with your client.</p>
+    </div>
+    <p id="warning" hidden>Blocks builds, edits, delegation and MCP calls, including this app when the hook applies. Use a separate review checkout.</p>
+    <button class="primary" id="preview">Preview and test</button>
+  </form>
+  <p id="collision"></p>
+</section>
+<section id="results" hidden>
+  <h2>03 &nbsp; Review additions</h2>
+  <p id="summary"></p>
+  <div id="diff"></div>
+  <details><summary>Offline decisions</summary><pre id="checks"></pre></details>
+  <p>Defer means normal permissions still apply. Live Copilot execution is unverified.</p>
+  <div id="confirm">
+    <label><input type="checkbox" id="consent"> I reviewed both files and approve adding them to this checkout.</label>
+    <button class="primary" id="apply" disabled>Apply two files</button>
+  </div>
+</section>
+<details id="evidence" hidden><summary>Last offline report · select to copy</summary><pre id="report"></pre></details>
+<section id="rollback" hidden>
+  <label><input type="checkbox" id="remove"> Remove only this session’s unchanged additions.</label>
+  <button id="undo" disabled>Undo installation</button>
+</section>
+<div id="status" role="status"></div>
+<script>/* bundle */</script>
+</html>

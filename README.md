@@ -24,6 +24,13 @@ ship with it:
 - **Nothing on your machine changes.** Delete this folder and it's gone.
 - **Runs on Mac and Windows.** You need Node.js, Git and the GitHub Copilot CLI.
 
+## Configure a local pilot in VS Code
+
+[Open the Boundary Manager setup guide](mcp-app/README.md) for an optional MCP App.
+Inspect project MCP declarations, select additional tool restrictions and test a
+preview locally. By default it cannot write. With explicit opt-in it adds two new
+hook files to a chosen checkout, without replacing existing hooks or managed settings.
+
 ## The picture
 
 The agent runs in one tenant; the data it works on belongs to another. Controls sit on both sides:
