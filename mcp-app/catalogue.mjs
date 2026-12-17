@@ -1,3 +1,32 @@
+export const workloads = {
+  support: {
+    title: "Customer support and diagnostics",
+    note: "Review case files without named shell, edit or web tools. Include data handling and audit checks.",
+    groups: ["edit", "web", "shell"], sensitive: true, cleanup: true, audit: true,
+  },
+  development: {
+    title: "Software development",
+    note: "Keep builds and edits under existing rules. Request approval for Git pushes and restrict named web tools.",
+    groups: ["web"], approval: true,
+  },
+  infrastructure: {
+    title: "Infrastructure planning",
+    note: "Draft changes without named shell tools. Include an audit review. This does not prevent deployments through other tools.",
+    groups: ["shell"], audit: true,
+  },
+  custom: {
+    title: "Custom workload",
+    note: "Start with no additional local restrictions and choose your own.",
+    groups: [],
+  },
+};
+
+export function defaultsFor(workload) {
+  const { groups, approval, sensitive, cleanup, audit } = workloads[workload];
+  return { review: false, groups: [...groups], extra: [], approval: Boolean(approval),
+    sensitive: Boolean(sensitive), cleanup: Boolean(cleanup), audit: Boolean(audit) };
+}
+
 // Candidate settings are fragments for administrator review, never an effective policy.
 const controls = [
   {

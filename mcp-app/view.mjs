@@ -1,11 +1,24 @@
 import { App } from "@modelcontextprotocol/ext-apps";
-import { buildPlan } from "./catalogue.mjs";
+import { buildPlan, defaultsFor, workloads } from "./catalogue.mjs";
 
-const app = new App({ name: "Boundary Manager", version: "0.2.0" });
+const app = new App({ name: "Boundary Manager", version: "0.3.0" });
 const el = id => document.getElementById(id);
 let state, plan;
 let personal;
 let report;
+let workload;
+
+function step(name) {
+  const steps = ["discover", "recommend", "results"];
+  const indicators = document.querySelectorAll("ol li");
+  steps.forEach((id, index) => {
+    el(id).hidden = id !== name;
+    if (id === name) indicators[index].setAttribute("aria-current", "step");
+    else indicators[index].removeAttribute("aria-current");
+  });
+  status("");
+  window.scrollTo(0, 0);
+}
 
 function status(message, error = false) {
   el("status").textContent = message;
@@ -15,22 +28,28 @@ function status(message, error = false) {
 function clearPlan() {
   plan = undefined;
   report = undefined;
-  el("handoff").hidden = true;
-  el("results").hidden = true;
+  for (const id of ["changes", "handoff", "manual", "evidence", "decisions"]) el(id).open = false;
   el("consent").checked = false;
   el("apply").disabled = true;
 }
 
 function render(data, preserve = false) {
   if (!preserve) clearPlan();
+  if (state && state.workspace !== data.workspace && workload) selectWorkload(workload);
   state = data;
   el("root").textContent = data.root;
-  el("mode").textContent = data.writable ? "LOCAL · WRITES ENABLED WITH CONFIRMATION" : "LOCAL · PREVIEW ONLY";
+  el("mode").textContent = data.writable ? "Confirm to apply" : "Preview only";
   if (!preserve) {
+    el("workspace").replaceChildren(...data.roots.map((root, index) => new Option(root, index)));
+    el("workspace").value = String(data.workspace);
+    el("chooseRoot").hidden = data.roots.length < 2;
     personal = undefined;
     el("personal").hidden = false;
+    el("privacy").hidden = false;
+    el("inventory").open = false;
     el("sources").replaceChildren();
     appendSources(data.sources, "project");
+    step("discover");
   }
   el("hooks").textContent = `Hook files: ${data.hooks.join(", ") || "none detected"}`;
   el("managed").replaceChildren(...data.managed.map(item => {
@@ -42,6 +61,13 @@ function render(data, preserve = false) {
   el("rollback").hidden = !data.undo;
   el("remove").checked = false;
   el("undo").disabled = true;
+  updateCounts();
+}
+
+function updateCounts() {
+  const total = document.querySelectorAll("#sources select").length;
+  const policies = state.managed.filter(item => item.present).length;
+  el("counts").textContent = `${total} ${personal ? "total" : "project"} MCP declarations · ${state.hooks.length} hook files · ${policies} managed files detected`;
 }
 
 function appendSources(sources, scope) {
@@ -79,6 +105,10 @@ async function run(action) {
     await action();
   } catch (error) {
     clearPlan();
+    if (state) {
+      el("workspace").value = String(state.workspace);
+      step("discover");
+    }
     status(error.message, true);
   } finally {
     document.body.inert = false;
@@ -89,6 +119,11 @@ function updateReport() {
   const open = report.gaps.filter(gap => gap.status !== "verified").length;
   el("report").textContent = JSON.stringify({ ...report, outstanding: open }, null, 2);
   el("evidence").querySelector("summary").textContent = `Evidence and gaps · ${open} outstanding · select to copy`;
+  el("live").textContent = `${open} of ${report.gaps.length} live checks outstanding. Offline tests do not prove enforcement.`;
+  const pending = report.gaps.filter(gap => gap.scope === "Managed client" && gap.status !== "verified");
+  el("adminGaps").textContent = pending.length
+    ? pending.map(gap => `${gap.owner}: ${gap.purpose}`).join(" ")
+    : "No outstanding managed checks recorded. The proposal still contains the full selected baseline.";
 }
 
 function offerDownload(button, source, filename) {
@@ -111,11 +146,13 @@ function handoff(intent, labels, proposal) {
   for (const label of labels) counts[label] = (counts[label] ?? 0) + 1;
   const rollback = "Undo only unchanged additions in this session. After restart, review both pilot files before removing them. Admins should revert only their approved policy change and verify affected users.";
   report = {
-    time: new Date().toISOString(), profile: intent.review ? "review" : "guided",
+    time: new Date().toISOString(), workload, profile: intent.review ? "review" : "guided",
     groups: intent.groups, additionalNames: intent.extra.length, userScan: Boolean(personal),
     declarations: counts, proposalSha256: plan?.digest ?? null, offlinePassed: plan?.checks.length ?? null,
     installation: plan ? "preview" : state.occupied ? "existing files not tested" : "no repository changes",
-    basis: "Manual verdicts only; not certification or approval.", gaps: proposal.gaps, rollback,
+    offline: plan ? { ...plan.runtime, denied: plan.checks.filter(c => c.outcome === "deny").length,
+      deferred: plan.checks.filter(c => c.outcome === "defer").length } : null,
+    basis: "Automated offline checks; live verdicts are manual and not certification.", gaps: proposal.gaps, rollback,
     managedProposal: proposal.managed,
   };
   el("candidate").textContent = JSON.stringify(proposal.managed, null, 2);
@@ -161,39 +198,111 @@ function handoff(intent, labels, proposal) {
     el("gaps").append(item);
   }
   updateReport();
-  el("handoff").hidden = false;
 }
 
+function selectWorkload(key) {
+  const defaults = defaultsFor(key);
+  workload = key;
+  el("workloads").querySelector(`input[value="${key}"]`).checked = true;
+  el("next").disabled = false;
+  el("rules").reset();
+  el("advanced").open = key === "custom";
+  for (const id of ["sensitive", "cleanup", "audit"]) el(id).checked = defaults[id];
+  for (const box of document.querySelectorAll("#groups input")) box.checked = defaults.groups.includes(box.value);
+  el("terminal").value = defaults.groups.includes("shell") ? "deny" : defaults.approval ? "approval" : "inherit";
+  el("title").textContent = workloads[key].title;
+  clearPlan();
+}
+
+for (const [key, { title, note }] of Object.entries(workloads)) {
+  const label = document.createElement("label");
+  const choice = document.createElement("input");
+  choice.type = "radio";
+  choice.name = "workload";
+  choice.value = key;
+  choice.onchange = () => selectWorkload(key);
+  const detail = document.createElement("span");
+  detail.className = "note";
+  detail.textContent = note;
+  label.append(choice, ` ${title}`, detail);
+  el("workloads").append(label);
+}
+
+function selection() {
+  const review = el("profile").value === "review";
+  const groups = review ? [] : [...document.querySelectorAll("#groups input:checked")].map(input => input.value);
+  if (!review && el("terminal").value === "deny") groups.push("shell");
+  const extra = review ? [] : el("extra").value.split(",").map(s => s.trim()).filter(Boolean);
+  const intent = { review, groups, extra, approval: el("terminal").value === "approval",
+    sensitive: el("sensitive").checked, cleanup: el("cleanup").checked, audit: el("audit").checked };
+  const labels = [...document.querySelectorAll("#sources select")].map(s => s.value);
+  return { intent, labels, proposal: buildPlan(intent, labels) };
+}
+
+function recommend() {
+  const { intent, proposal } = selection();
+  el("custom").hidden = intent.review;
+  el("warning").hidden = !intent.review;
+  el("recommendations").replaceChildren();
+  const sections = [
+    ["Local hook", gap => gap.scope === "Repository"],
+    ["Administrator", gap => gap.scope === "Managed client"],
+    ["Application and integration owners", gap => !["Repository", "Managed client"].includes(gap.scope)],
+  ];
+  for (const [title, matches] of sections) {
+    const items = proposal.gaps.filter(matches);
+    const section = document.createElement("div");
+    const label = document.createElement("small");
+    label.textContent = `${title} · ${items.length}`;
+    section.append(label);
+    for (const item of items) {
+      const line = document.createElement("p");
+      line.textContent = item.purpose;
+      section.append(line);
+    }
+    el("recommendations").append(section);
+  }
+  el("preview").textContent = proposal.repository && !state.occupied ? "Validate proposal →" : "Prepare handoff →";
+}
+
+el("next").onclick = el("revise").onclick = () => {
+  recommend();
+  step("recommend");
+};
+el("back").onclick = () => step("discover");
+for (const [button, id] of [["admin", "handoff"], ["export", "evidence"]]) {
+  el(button).onclick = () => {
+    el(id).open = true;
+    el(id).scrollIntoView({ block: "start" });
+  };
+}
 el("personal").onclick = () => run(async () => {
   personal = await call("inspect_user_declarations", { consent: true }, true);
   clearPlan();
   appendSources(personal, "user");
   el("personal").hidden = true;
+  el("privacy").hidden = true;
+  el("inventory").open = true;
+  updateCounts();
   status("User declaration scan complete. No connections made.");
 });
 el("sources").onchange = el("rules").oninput = () => {
   clearPlan();
-  status("Build a new plan to include your changes.");
-  const review = el("profile").value === "review";
-  el("custom").hidden = review;
-  el("warning").hidden = !review;
+  recommend();
+  status("");
 };
 el("rules").onsubmit = event => {
   event.preventDefault();
   run(async () => {
     clearPlan();
-    const review = el("profile").value === "review";
-    const groups = review ? [] : [...document.querySelectorAll("#groups input:checked")].map(input => input.value);
-    if (!review && el("terminal").value === "deny") groups.push("shell");
-    const extra = review ? [] : el("extra").value.split(",").map(s => s.trim()).filter(Boolean);
-    const intent = { review, groups, extra, approval: el("terminal").value === "approval",
-      sensitive: el("sensitive").checked, cleanup: el("cleanup").checked, audit: el("audit").checked };
-    const labels = [...document.querySelectorAll("#sources select")].map(s => s.value);
-    const proposal = buildPlan(intent, labels);
-    if (proposal.repository && !state.occupied) plan = await call("preview_pilot", { review, groups, extra });
+    const { intent, labels, proposal } = selection();
+    const { review, groups, extra } = intent;
+    if (proposal.repository && !state.occupied) plan = await call("preview_pilot", { review, groups, extra, workspace: state.workspace });
     handoff(intent, labels, proposal);
     el("diff").replaceChildren();
-    el("results").hidden = false;
+    step("results");
+    el("changes").hidden = !plan;
+    el("previewHelp").hidden = !plan || state.writable;
     el("decisions").hidden = !plan;
     el("confirm").hidden = !plan || !state.writable;
     if (!plan) {
@@ -211,13 +320,13 @@ el("rules").onsubmit = event => {
     const summary = `${plan.checks.length} synthetic checks passed. No files changed.`;
     el("summary").textContent = summary;
     el("checks").textContent = plan.checks.map(c => `${c.outcome} · ${c.tool}`).join("\n");
-    status(state.writable ? "Review the additions before applying." : "Preview only. Writes are disabled at startup.");
+    status(state.writable ? "Review the additions before applying." : "");
   });
 };
 el("consent").onchange = () => { el("apply").disabled = !el("consent").checked; };
 el("remove").onchange = () => { el("undo").disabled = !el("remove").checked; };
 el("apply").onclick = () => run(async () => {
-  render(await call("apply_pilot", { id: plan.id, confirmed: el("consent").checked }), true);
+  render(await call("apply_pilot", { id: plan.id, confirmed: el("consent").checked, workspace: state.workspace }), true);
   el("confirm").hidden = true;
   el("summary").textContent = "Installed and compared with the preview. Verify live behavior separately.";
   report.installation = "files matched preview at installation";
@@ -225,15 +334,16 @@ el("apply").onclick = () => run(async () => {
   status("Added two hook files. Review the Git diff and verify in a fresh session.");
 });
 el("undo").onclick = () => run(async () => {
-  render(await call("undo_pilot", { id: state.undo, confirmed: el("remove").checked }));
+  render(await call("undo_pilot", { id: state.undo, confirmed: el("remove").checked, workspace: state.workspace }));
   status("Removed the two pilot files.");
 });
-el("refresh").onclick = () => run(async () => {
-  render(await call("refresh_inventory"));
+el("workspace").onchange = el("refresh").onclick = () => run(async () => {
+  render(await call("refresh_inventory", { workspace: Number(el("workspace").value) }));
   status("Inventory refreshed.");
 });
 app.ontoolresult = result => run(async () => {
   render(result._meta?.inventory ?? await call("refresh_inventory"));
+  if (result._meta?.workload) selectWorkload(result._meta.workload);
   status("");
 });
 app.connect().catch(error => status(error.message, true));

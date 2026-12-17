@@ -153,7 +153,7 @@ export function manager(target, writable) {
     const checks = validate(plan);
     pending = { ...plan, id: randomUUID(), snapshot: JSON.stringify(state) };
     const digest = createHash("sha256").update(JSON.stringify(plan.files)).digest("hex");
-    return { id: pending.id, files: plan.files, checks, digest };
+    return { id: pending.id, files: plan.files, checks, digest, runtime: { os: process.platform, node: process.version } };
   }
 
   function remove(files, list) {

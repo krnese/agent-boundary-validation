@@ -24,23 +24,50 @@
   p,div { overflow-wrap:anywhere } [hidden] { display:none!important }
   #status { position:sticky; bottom:0; background:var(--color-background-primary,Canvas); padding:8px 0; font-weight:600 }
   #status.error { color:light-dark(#ab2424,#ffa89e) }
+  #mode { border:1px solid var(--accent); border-radius:1em; padding:2px 9px; font-size:12px }
+  ol { display:flex; gap:6px; list-style:none; margin:16px 0; padding:0 }
+  li { flex:1; padding:6px 0; border-top:3px solid var(--line); font-size:13px }
+  li[aria-current=step] { color:var(--accent); border-color:currentColor; font-weight:700 }
+  section { border:0; padding:0 }
+  #root { font:12px/1.5 monospace; opacity:.85 }
+  #workloads { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:8px }
+  #workloads label { border:1px solid var(--line); border-radius:9px; margin:0; padding:12px; cursor:pointer }
+  #workloads label:has(:checked) { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 8%,transparent) }
+  #workloads span { display:block; margin-top:4px }
+  #recommendations > div { padding:8px 0; border-bottom:1px solid var(--line) }
+  #recommendations p { margin:3px 0 }
+  .actions { justify-content:space-between; margin:14px 0 }
+  select { max-width:100%; background-color:var(--color-background-primary,Canvas) }
+  input[type=checkbox], input[type=radio] { accent-color:var(--accent) }
+  #status:empty { display:none }
+  #summary { color:var(--accent); font-weight:600 }
 </style>
-<header><h1>Boundary Manager</h1><button id="refresh">Refresh</button></header>
-<small id="mode">Connecting to local server…</small>
+<header><h1>Boundary Manager</h1><small id="mode">Connecting…</small></header>
 <p id="root"></p>
-<section>
-  <h2>01 &nbsp; Discover and classify</h2>
+<ol aria-label="Setup progress"><li>1 · Discover</li><li>2 · Recommend</li><li>3 · Validate</li></ol>
+<section id="discover" hidden>
+  <label id="chooseRoot" hidden>Checkout <select id="workspace"></select></label>
+  <div class="row actions"><strong id="counts"></strong><button id="refresh">Refresh</button></div>
+  <details id="inventory">
+    <summary>Inspect declarations and classify sources</summary>
+    <div id="sources"></div>
+    <p id="hooks"></p>
+    <div id="managed"></div>
+    <p class="note">Presence only. Plugins, active connections and effective policy are not verified.</p>
+  </details>
   <button id="personal">Include user MCP declarations</button>
-  <p class="note" id="privacy">Optional: read names and transports from your default Copilot and VS Code user files. The host receives metadata. No server is contacted.</p>
-  <div id="sources"></div>
-  <p id="hooks"></p>
-  <details><summary>Managed settings · presence only</summary><div id="managed"></div></details>
-  <p class="note">Declarations are not active connections. Plugins, server policy and effective enforcement remain unverified.</p>
+  <p class="note" id="privacy">Optional: send names and transports from default Copilot and VS Code files to this host. No server contacted.</p>
+  <h2>What will you do in this checkout?</h2>
+  <div id="workloads"></div>
+  <div class="row actions"><span class="note">Nothing changes during setup.</span><button class="primary" id="next" disabled>See recommendations →</button></div>
 </section>
-<section>
-  <h2>02 &nbsp; Describe the workflow</h2>
-  <p>No existing hook, MCP entry or managed setting will be edited. No tools are granted permission.</p>
+<section id="recommend" hidden>
+  <h2 id="title"></h2>
+  <p>Existing hooks and managed settings stay in place. These are proposed additions, not verified protections.</p>
+  <div id="recommendations"></div>
   <form id="rules">
+    <details id="advanced">
+    <summary>Customize recommendations</summary>
     <fieldset>
       <legend>What needs protection?</legend>
       <label><input id="sensitive" type="checkbox"> Sensitive case data · include access, filtering and cleanup checks</label>
@@ -71,32 +98,42 @@
       <p>Matches listed tool names only, not equivalent actions. Verify names with your client.</p>
     </div>
     <p id="warning" hidden>Blocks builds, edits, delegation and MCP calls, including this app when the hook applies. Use a separate review checkout.</p>
-    <button class="primary" id="preview">Build plan and test</button>
+    </details>
+    <div class="row actions"><button type="button" id="back">← Workload</button><button class="primary" id="preview">Validate proposal →</button></div>
   </form>
   <p id="collision"></p>
 </section>
 <section id="results" hidden>
-  <h2>03 &nbsp; Review the repository proposal</h2>
+  <h2>Validation results</h2>
   <p id="summary"></p>
-  <div id="diff"></div>
+  <p id="live"></p>
+  <details id="changes"><summary>View changes · two new hook files</summary><div id="diff"></div></details>
   <details id="decisions"><summary>Offline decisions</summary><pre id="checks"></pre>
   <p>Defer means normal permissions still apply. Live Copilot execution is unverified.</p></details>
-  <div id="confirm">
+  <div id="confirm" hidden>
     <label><input type="checkbox" id="consent"> I reviewed both files and approve adding them to this checkout.</label>
-    <button class="primary" id="apply" disabled>Apply two files</button>
+    <button class="primary" id="apply" disabled>Apply locally</button>
   </div>
-</section>
-<section id="handoff" hidden>
-  <h2>04 &nbsp; Hand off managed settings</h2>
+  <p id="previewHelp" hidden>Preview only. Run setup with --enable-writes and restart the server to enable confirmed additions.</p>
+  <div class="row actions">
+    <button id="revise">← Recommendations</button>
+    <button id="admin">Administrator handoff</button>
+    <button id="export">Evidence report</button>
+  </div>
+  <details id="handoff">
+  <summary>Managed settings proposal</summary>
+  <p id="adminGaps"></p>
   <p>Proposal only. Ask the administrator to merge supported keys into a pilot team policy, preserving existing restrictions. Do not replace enterprise defaults. Mandatory sandboxing can block unsupported clients.</p>
-  <details><summary>Candidate JSON · select to copy</summary><pre id="candidate"></pre>
-    <button id="downloadCandidate" hidden>Download admin proposal</button>
-  </details>
+  <pre id="candidate"></pre>
+  <button id="downloadCandidate" hidden>Download admin proposal</button>
   <p id="integration"></p>
-  <h2>05 &nbsp; Verify and report</h2>
+  </details>
+  <details id="manual">
+  <summary>Record live checks and evidence IDs</summary>
   <p>Record observed results only. Enter a non-sensitive evidence ID before marking a check verified. Offline checks do not verify live enforcement. Changing inputs or refreshing clears results.</p>
   <div id="gaps"></div>
   <p id="rollbackText"></p>
+  </details>
   <details id="evidence"><summary>Evidence and gaps · select to copy</summary>
     <p>Includes manual verdicts, counts and evidence references. Use non-sensitive ticket IDs only.</p>
     <pre id="report"></pre>

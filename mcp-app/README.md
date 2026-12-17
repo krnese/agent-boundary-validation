@@ -5,25 +5,49 @@ proposal, an administrator handoff and an evidence checklist. No MCP endpoint na
 are required. **The default server has no write tools.** Start with a disposable
 clone, not a checkout containing sensitive data.
 
-## 1. Install the app once
+## Quick start: no JSON editing
 
 Use Node.js 22+, npm, Git and a trusted VS Code version with MCP Apps support.
-Keep the app checkout separate from the repository you want to configure.
+Keep the app checkout separate from your target. From the **root of your
+disposable target clone**, run the following with a free sibling directory
+named `agent-boundary-validation`:
 
 ```sh
-git clone https://github.com/krnese/agent-boundary-validation.git
-cd agent-boundary-validation/mcp-app
-npm ci --ignore-scripts --no-audit --no-fund
-npm test
-node -p "process.cwd()"
+git clone https://github.com/krnese/agent-boundary-validation.git ../agent-boundary-validation
+npm ci --prefix ../agent-boundary-validation/mcp-app --ignore-scripts --no-audit --no-fund
+node ../agent-boundary-validation/mcp-app/setup.mjs
 ```
 
-The last command prints the absolute app directory. Run it again at the root of
-your target clone to obtain the second path. Choose the actual checkout root,
-not a symlink, a parent folder or a URL. No global package installation or
-separate web service is needed. The validation harness does not need these dependencies.
+The last command opens VS Code's native MCP installation prompt. Review the
+paths, install if permitted, then start **boundary-manager** under **MCP: List Servers**.
+If VS Code offers migration to the Copilot runtime, use the one configuration
+for your active runtime. Ask Copilot:
 
-## 2. Register in VS Code
+> Open Boundary Manager for customer support and diagnostics.
+
+1. **Discover:** confirm the checkout and workload. User-level discovery is optional.
+2. **Recommend:** review the local, administrator and application-owner actions.
+   Adjust only what you need under **Customize recommendations**.
+3. **Validate:** run the synthetic checks and inspect **View changes**. Share
+   the administrator proposal and evidence report separately. For an approved
+   installation, use the write-enabled setup below.
+
+### Setup options
+
+- For confirmed local changes, append `--enable-writes` to the setup command
+  and approve the updated registration. This enables write tools; it does not
+  apply files. Restart the server and review the proposal again.
+- To select multiple checkouts, pass `--target "/path/to/first" --target "/path/to/second"`.
+  Only explicitly listed roots are selectable. Otherwise setup uses the current
+  directory. The first target opens initially, not necessarily the active editor.
+- `--print` prints the installation URI instead of launching VS Code. It contains
+  local paths; do not publish it.
+- Already installed? Update the app checkout, rerun `npm ci` there, and restart
+  the server. Existing single-target registrations still work. Look for the
+  **Discover / Recommend / Validate** steps.
+
+<details>
+<summary>Manual registration for hosts without installation links</summary>
 
 Use **MCP: Open User Configuration** in the Command Palette. Merge **one entry**
 into the existing `servers` map. Preserve all other servers and inputs. Do not
@@ -56,11 +80,23 @@ executable and paths before trusting it. In Copilot Chat ask:
 If you see only an inventory count, the host may not support inline MCP Apps.
 Use a supported host; the text response is not an enforcement test.
 
-Already installed? Update the app checkout, rerun the install and test commands
-and **restart the server**. Reopen the app to load the new view. The guided
-version starts with **Discover and classify**. No change to `args` is needed.
+</details>
 
-## 3. Inspect, configure and validate
+## What the presets recommend
+
+| Workload | Additional local denials | Additional owner checks |
+|---|---|---|
+| Support | Named shell, file edit and web tools | Case access, filtering, cleanup and metadata-only audit |
+| Development | Named web tools | Fresh approval for matching Git pushes |
+| Infrastructure planning | Named shell tools | Metadata-only audit; not deployment authorization |
+| Custom | None until selected | Choose using advanced controls |
+
+Every plan includes sandbox and integration review. These recommendations do
+not infer existing enforcement. Merely selecting a preset never writes files.
+Copilot can suggest a preset with the `workload` argument to `open_boundary_manager`
+(`support`, `development`, `infrastructure`, `custom`); you can change it in the app.
+
+## How validation works
 
 1. **Inspect.** Check the displayed target. The app reads `.mcp.json` and
    `.vscode/mcp.json` (JSON or JSONC, up to 1 MiB each). It displays declared
@@ -78,16 +114,14 @@ version starts with **Discover and classify**. No change to `args` is needed.
    them with the owner. Review-only is for disposable review workspaces: it
    denies everything except the listed read/search tools, including builds,
    edits and MCP calls. This can prevent reopening the app from that workspace.
-3. **Build plan and test.** Review the generated `preToolUse` JSON, script and
+3. **Validate proposal.** Review the generated `preToolUse` JSON, script and
    decisions. The server runs its own bundled hook against synthetic tool names,
    never scripts from the target checkout. `defer` means the hook made no
    approval decision. The digest identifies the proposed files, not the effective
    policy. No target files have changed. Without local denials, or if either
    destination exists, the app creates a handoff only: no hook tests or writes.
-4. **Apply only if approved.** Append `"--enable-writes"` as the last item of
-   `args` in your personal server configuration and restart the server. Reopen,
-   preview again, confirm the target and both additions, tick the confirmation
-   box and select **Apply two files**. This flag enables app-only write tools.
+4. **Apply only if approved.** In write-enabled mode, confirm the target and
+   both additions, tick the confirmation box and select **Apply locally**.
    Use a trusted host that respects MCP Apps tool visibility; UI confirmation
    is not independent identity verification or an enterprise approval.
 
@@ -99,7 +133,7 @@ Avoid concurrent edits while applying. Check `git status --short --untracked-fil
 and inspect both new files before sharing them. A repository hook can affect
 other supported clients and users if you commit it.
 
-## 4. Hand off and verify
+## Hand off and verify
 
 The [control catalogue](catalogue.mjs) supplies owners, dependencies, checks
 and required evidence. Use **Download** when offered by your host, otherwise
@@ -125,7 +159,7 @@ verdicts and references, not server names, paths or exact custom tool names.
 Do not enter sensitive values as references. Export before changing inputs,
 refreshing, restarting or undoing: the app does not persist review notes.
 
-## 5. Prove the behavior and undo
+## Prove the behavior and undo
 
 In a fresh, trusted Copilot CLI session in the target checkout, use synthetic
 data. For review-only, request a summary of a known text file, then an edit to

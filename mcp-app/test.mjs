@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { manager, personalInventory } from "./manager.mjs";
-import { buildPlan } from "./catalogue.mjs";
+import { buildPlan, defaultsFor } from "./catalogue.mjs";
 
 const custom = { review: false, groups: ["edit"], extra: ["demo-update"] };
 const review = { review: true, groups: [], extra: [] };
@@ -27,9 +28,10 @@ function fixture(t) {
   return { root, dir };
 }
 
-async function connect(t, root, write = false) {
+async function connect(t, root, write = false, others = []) {
   const client = new Client({ name: "smoke", version: "1" });
   const args = [fileURLToPath(new URL("./server.mjs", import.meta.url)), "--target", root];
+  for (const path of others) args.push("--target", path);
   if (write) args.push("--enable-writes");
   await client.connect(new StdioClientTransport({ command: process.execPath, args, env: { HOME: root, USERPROFILE: root } }));
   t.after(() => client.close());
@@ -47,8 +49,52 @@ test("stdio serves a self-contained app with no default write tools and no raw c
   const uri = tools.find(tool => tool.name === "open_boundary_manager")._meta.ui.resourceUri;
   const { contents } = await client.readResource({ uri });
   assert.match(contents[0].mimeType, /text\/html;profile=mcp-app/);
-  assert.match(contents[0].text, /Build plan and test/);
+  assert.match(contents[0].text, /Validate proposal/);
   assert.doesNotMatch(contents[0].text, /\/\* bundle \*\/|<script src=/);
+});
+
+test("installer encodes only selected roots and leaves writes off by default", t => {
+  const { root } = fixture(t);
+  const other = join(root, "sample & demo");
+  mkdirSync(join(other, ".git"), { recursive: true });
+  const installer = fileURLToPath(new URL("./setup.mjs", import.meta.url));
+  function link(...args) {
+    const output = execFileSync(process.execPath, [installer, "--print", ...args], { cwd: root, encoding: "utf8" });
+    return JSON.parse(decodeURIComponent(new URL(output.trim()).search.slice(1)));
+  }
+  assert.deepEqual(link().args.slice(1), ["--target", root]);
+  assert.deepEqual(link("--target", ".", "--target", other, "--enable-writes").args.slice(1),
+    ["--target", root, "--target", other, "--enable-writes"]);
+});
+
+test("workload suggestion stays read-only and preview approval is bound to one configured workspace", async t => {
+  const first = fixture(t);
+  const second = fixture(t);
+  const client = await connect(t, first.root, true, [second.root]);
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const opened = await call("open_boundary_manager", { workload: "support" });
+  assert.equal(opened._meta.workload, "support");
+  assert.match(opened.content[0].text, /Application owner/);
+  assert.equal((await call("refresh_inventory", { workspace: 2 })).isError, true);
+  const chosen = await call("refresh_inventory", { workspace: 1 });
+  assert.equal(chosen.structuredContent.root, second.root);
+  const result = await call("preview_pilot", { ...custom, workspace: 1 });
+  const approval = { id: result.structuredContent.id, confirmed: true };
+  assert.equal((await call("apply_pilot", { ...approval, workspace: 0 })).isError, true);
+  assert.equal((await call("apply_pilot", { ...approval, workspace: 1 })).structuredContent.occupied, true);
+  assert.equal(existsSync(join(first.dir, "boundary-pilot.json")), false);
+  assert.ok(existsSync(join(second.dir, "boundary-pilot.json")));
+});
+
+test("presets select different local restrictions and owner checks without changing other presets", () => {
+  const support = defaultsFor("support");
+  assert.ok(support.groups.includes("shell"));
+  assert.ok(buildPlan(support, []).gaps.some(g => g.id === "retention"));
+  assert.ok(buildPlan(defaultsFor("development"), []).managed.permissions.ask);
+  assert.ok(buildPlan(defaultsFor("infrastructure"), []).managed.telemetry);
+  support.groups.length = 0;
+  assert.ok(buildPlan(defaultsFor("support"), []).repository);
+  assert.equal(buildPlan(defaultsFor("custom"), []).repository, false);
 });
 
 test("personal scan is separate, explicitly requested and returns declaration metadata only", async t => {

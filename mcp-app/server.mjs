@@ -6,15 +6,17 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { build } from "esbuild";
 import { z } from "zod";
 import { manager, options, personalInventory } from "./manager.mjs";
+import { launchOptions } from "./targets.mjs";
+import { buildPlan, defaultsFor, workloads } from "./catalogue.mjs";
 
-const [flag, target, mode, ...rest] = process.argv.slice(2);
-if (flag !== "--target" || !target || (mode && mode !== "--enable-writes") || rest.length) {
-  throw new Error("Usage: node server.mjs --target ABSOLUTE_REPO_PATH [--enable-writes]");
+const { roots, writable } = launchOptions(process.argv.slice(2));
+const pilots = roots.map(target => manager(target, writable));
+const workspace = z.number().int().min(0).max(roots.length - 1).default(0);
+function inventory(index) {
+  return { ...pilots[index].scan(), roots, workspace: index };
 }
-const writable = mode === "--enable-writes";
-const pilot = manager(target, writable);
-const server = new McpServer({ name: "agent-boundary-manager", version: "0.2.0" });
-const resourceUri = "ui://agent-boundary/guided.html";
+const server = new McpServer({ name: "agent-boundary-manager", version: "0.3.0" });
+const resourceUri = "ui://agent-boundary/wizard.html";
 const bundle = await build({
   entryPoints: [fileURLToPath(new URL("./view.mjs", import.meta.url))],
   bundle: true, write: false, minify: true, platform: "browser", format: "iife",
@@ -26,15 +28,16 @@ registerAppResource(server, "Boundary Manager", resourceUri, {}, async () => ({
 }));
 
 registerAppTool(server, "open_boundary_manager", {
-  description: "Open the local review pilot. Inspect configuration and preview repository hook additions. Does not change files.",
-  inputSchema: {}, annotations: { readOnlyHint: true, openWorldHint: false },
+  description: "Open Boundary Manager for Copilot hardening. Optionally suggest a workload from the user's request: support, development, infrastructure or custom. Only proposes changes; the person chooses the checkout and approves in the app.",
+  inputSchema: { workload: z.enum(Object.keys(workloads)).optional() }, annotations: { readOnlyHint: true, openWorldHint: false },
   _meta: { ui: { resourceUri } },
-}, async () => {
-  const state = pilot.scan();
+}, async ({ workload }) => {
+  const state = inventory(0);
   const count = state.sources.reduce((n, source) => n + source.servers.length, 0);
+  const summary = workload ? buildPlan(defaultsFor(workload), []).gaps.map(g => `${g.owner}: ${g.purpose}`).join("\n") : "";
   return {
-    content: [{ type: "text", text: `Boundary Manager: ${count} project MCP declarations, ${state.hooks.length} hook files. Effective enforcement unverified. Use an MCP Apps host for the local UI.` }],
-    _meta: { inventory: state },
+    content: [{ type: "text", text: `Boundary Manager: ${count} project MCP declarations, ${state.hooks.length} hook files in the initial checkout. Enforcement unverified. No changes made.\n${summary}`.trim() }],
+    _meta: { inventory: state, workload },
   };
 });
 
@@ -47,7 +50,7 @@ function appTool(name, description, inputSchema, run, readOnly = true) {
     structuredContent: run(input),
   }));
 }
-appTool("refresh_inventory", "Refresh local configuration metadata.", {}, pilot.scan);
+appTool("refresh_inventory", "Refresh a configured checkout.", { workspace }, input => inventory(input.workspace));
 registerAppTool(server, "inspect_user_declarations", {
   description: "Read MCP declaration names and transports from the default user configurations on request.",
   inputSchema: { consent: z.literal(true) },
@@ -57,10 +60,13 @@ registerAppTool(server, "inspect_user_declarations", {
   content: [{ type: "text", text: "User declaration scan complete." }],
   _meta: { sources: personalInventory() },
 }));
-appTool("preview_pilot", "Preview new files and run synthetic checks.", options, pilot.preview);
+appTool("preview_pilot", "Preview new files and run synthetic checks.", options.extend({ workspace }),
+  ({ workspace, ...intent }) => pilots[workspace].preview(intent));
 if (writable) {
-  const confirmation = { id: z.string().uuid(), confirmed: z.literal(true) };
-  appTool("apply_pilot", "Create both previewed pilot files after confirmation.", confirmation, ({ id }) => pilot.apply(id), false);
-  appTool("undo_pilot", "Remove this session's unchanged pilot files after confirmation.", confirmation, ({ id }) => pilot.undo(id), false);
+  const confirmation = { workspace, id: z.string().uuid(), confirmed: z.literal(true) };
+  for (const action of ["apply", "undo"]) {
+    appTool(`${action}_pilot`, `${action} the confirmed repository pilot.`, confirmation,
+      ({ workspace, id }) => ({ ...pilots[workspace][action](id), workspace, roots }), false);
+  }
 }
 await server.connect(new StdioServerTransport());
