@@ -29,9 +29,9 @@ for your active runtime. Ask Copilot:
 2. **Recommend:** open **Resource and rule builder** to name specific targets.
    Review the local, administrator and application-owner actions.
    Adjust only what you need under **Customize recommendations**.
-3. **Validate:** run the synthetic checks and inspect **View changes**. Share
-   the administrator proposal and evidence report separately. For an approved
-   installation, use the write-enabled setup below.
+3. **Generate and validate:** inspect **View changes**, apply only if approved,
+   then download the [configuration package](#configuration-package). For an
+   approved installation, use the write-enabled setup below.
 
 ### Setup options
 
@@ -143,12 +143,15 @@ manual checks. Exact denied tool names are visible in generated hook files.
    them with the owner. Review-only is for disposable review workspaces: it
    denies everything except the listed read/search tools, including builds,
    edits and MCP calls. This can prevent reopening the app from that workspace.
-3. **Validate proposal.** Review the generated `preToolUse` JSON, script and
+3. **Generate and validate.** Review the generated `preToolUse` JSON, script and
    decisions. The server runs its own bundled hook against synthetic tool names,
    never scripts from the target checkout. `defer` means the hook made no
    approval decision. The digest identifies the proposed files, not the effective
-   policy. No target files have changed. Without local denials, or if either
-   destination exists, the app creates a handoff only: no hook tests or writes.
+   policy. No target files have changed. Without local denials the app creates
+   a handoff only. Existing pilot files are compared byte-for-byte with the
+   candidate, never run. An identical pair needs no installation. Any occupied
+   destination blocks writes, including a partial pair. Only the proposed
+   pair is tested, not the combined behavior of other hooks.
 4. **Apply only if approved.** In write-enabled mode, confirm the target and
    both additions, tick the confirmation box and select **Apply locally**.
    Use a trusted host that respects MCP Apps tool visibility; UI confirmation
@@ -161,6 +164,35 @@ merges, edits to managed settings, changes to other hooks, commits or pushes.
 Avoid concurrent edits while applying. Check `git status --short --untracked-files=all`
 and inspect both new files before sharing them. A repository hook can affect
 other supported clients and users if you commit it.
+
+## Configuration package
+
+In step 2, optionally expand **Administrator options**. Enter the intended
+enterprise team slug and, if permitted, a sanitized JSON fragment to compare.
+The view compares candidate keys, including exact array order, and reports
+missing paths and differences, not baseline values. A difference is a review
+item, not permission to weaken a stricter setting. Unrelated keys are not
+evaluated. This is not a check of effective policy or team membership.
+
+In step 3, **Download package (.zip)** or expand **Review or copy package
+files** if host downloads are unavailable. Export again after applying or
+recording evidence. Extract outside the checkout and review before sharing:
+the ZIP includes names and identifiers omitted from the standalone report.
+
+| File inside the ZIP | Intended use |
+|---|---|
+| `repository/.github/hooks/` | Exact proposed pair if requested. Use confirmed in-app apply; do not overwrite conflicting files. |
+| `administrator/managed-settings.json` | Selected managed settings candidate for administrator review, not a global replacement. |
+| `administrator/copilot/teams/boundary-pilot.json` and `administrator/copilot/team-mappings.json` | Only generated with a team slug. Merge reviewed fragments into the corresponding `copilot/` paths in `.github-private`. Resolve naming conflicts first. |
+| `validation-plan.json` | Synthetic decisions and owner-specific live checks. |
+| `evidence.json` | Current verdicts, comparison, proposal digest and installation state. |
+| `resource-requests.json` | Optional named requests, not executable policy. |
+| `rollback.json` | Rollback guidance; lists additions only after this run installs them. |
+
+Only the two local hook files can be applied by the app. No device settings,
+team mappings, managed policies or service permissions are installed. Have
+the administrator review existing restrictions and client compatibility,
+pilot with the named team, and verify before considering wider rollout.
 
 ## Hand off and verify
 

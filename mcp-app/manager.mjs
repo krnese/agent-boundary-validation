@@ -147,15 +147,24 @@ export function manager(target, writable) {
     };
   }
 
-  function preview(input) {
+  function preview(input, compareExisting = false) {
     pending = undefined;
     const state = scan();
-    if (state.occupied) throw new Error("Pilot filename already in use. Existing files will not be replaced.");
+    if (state.occupied && !compareExisting) throw new Error("Pilot filename already in use. Existing files will not be replaced.");
     const plan = proposal(input);
+    const changes = names.map(name => {
+      const path = join(dir, name);
+      const info = stat(path);
+      const matches = info?.isFile() && info.size === Buffer.byteLength(plan.files[name]) &&
+        readFileSync(path).equals(Buffer.from(plan.files[name]));
+      return { name, status: !info ? "new" : matches ? "identical" : "conflict" };
+    });
+    const disposition = changes.every(c => c.status === "identical") ? "identical"
+      : changes.some(c => c.status !== "new") ? "blocked" : "create";
     const checks = validate(plan);
-    pending = { ...plan, id: randomUUID(), snapshot: JSON.stringify(state) };
+    if (disposition === "create") pending = { ...plan, id: randomUUID(), snapshot: JSON.stringify(state) };
     const digest = createHash("sha256").update(JSON.stringify(plan.files)).digest("hex");
-    return { id: pending.id, files: plan.files, checks, digest, runtime: { os: process.platform, node: process.version } };
+    return { id: pending?.id, disposition, changes, files: plan.files, checks, digest, runtime: { os: process.platform, node: process.version } };
   }
 
   function remove(files, list) {

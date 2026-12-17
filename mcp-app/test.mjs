@@ -10,6 +10,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { manager, personalInventory } from "./manager.mjs";
 import { buildPlan, defaultsFor } from "./catalogue.mjs";
 import { resourceRule, withResources } from "./resources.mjs";
+import { archive, comparePolicy, deploymentFiles, teamSlug } from "./deployment.mjs";
+import { unzipSync, strFromU8 } from "fflate";
 
 const custom = { review: false, groups: ["edit"], extra: ["demo-update"] };
 const review = { review: true, groups: [], extra: [] };
@@ -50,8 +52,59 @@ test("stdio serves a self-contained app with no default write tools and no raw c
   const uri = tools.find(tool => tool.name === "open_boundary_manager")._meta.ui.resourceUri;
   const { contents } = await client.readResource({ uri });
   assert.match(contents[0].mimeType, /text\/html;profile=mcp-app/);
-  assert.match(contents[0].text, /Validate proposal/);
+  assert.match(contents[0].text, /Generate and validate/);
   assert.doesNotMatch(contents[0].text, /\/\* bundle \*\/|<script src=/);
+});
+
+test("deployment package preserves tested bytes and separates team, validation, rollback and evidence", t => {
+  const { root } = fixture(t);
+  const plan = manager(root, false).preview(custom);
+  const proposal = buildPlan(custom, []);
+  const report = { gaps: proposal.gaps, managedProposal: proposal.managed, proposalSha256: plan.digest,
+    applied: false, installation: "preview", rollback: "Review additions" };
+  const args = { report, plan, resources: [], team: "example-review" };
+  const zip = unzipSync(Buffer.from(archive(deploymentFiles(args)), "base64"));
+  const read = name => JSON.parse(strFromU8(zip[name]));
+  for (const [name, text] of Object.entries(plan.files)) {
+    assert.equal(strFromU8(zip[`repository/.github/hooks/${name}`]), text);
+  }
+  assert.deepEqual(read("administrator/copilot/team-mappings.json"), { "boundary-pilot.json": ["example-review"] });
+  assert.deepEqual(read("administrator/copilot/teams/boundary-pilot.json"), proposal.managed);
+  assert.deepEqual(read("validation-plan.json").syntheticDecisions, plan.checks);
+  assert.equal(read("evidence.json").proposalSha256, plan.digest);
+  assert.deepEqual(read("rollback.json").additions, []);
+  const handoff = deploymentFiles({ ...args, team: "", plan: undefined, report: { ...report, proposalSha256: null } });
+  assert.ok(!Object.keys(handoff).some(name => name.includes("copilot/") || name.startsWith("repository/")));
+  assert.deepEqual(JSON.parse(handoff["administrator/managed-settings.json"]), proposal.managed);
+  assert.throws(() => teamSlug("../team"), /slug/);
+});
+
+test("policy comparison flags conflicts without merging or disclosing supplied values", () => {
+  const candidate = { sandbox: { enabled: true, allowBypass: false }, permissions: { ask: ["Shell(git push)"] } };
+  const result = comparePolicy(candidate, '{"sandbox":{"enabled":true},"permissions":{"ask":["private-fixture"]}}');
+  assert.deepEqual(result, { matching: ["sandbox.enabled"], missing: ["sandbox.allowBypass"], conflicts: ["permissions.ask"] });
+  assert.equal(comparePolicy(candidate, ""), null);
+  assert.throws(() => comparePolicy(candidate, "{"), /Invalid comparison/);
+  assert.throws(() => comparePolicy(candidate, "[]"), /policy object/);
+});
+
+test("comparison distinguishes identical and partial hook pairs without authorizing replacement or undo", t => {
+  const { root, dir } = fixture(t);
+  const pilot = manager(root, true);
+  const initial = pilot.preview(custom);
+  assert.equal(initial.disposition, "create");
+  pilot.apply(initial.id);
+  const fresh = manager(root, true);
+  const existing = fresh.preview(custom, true);
+  assert.equal(existing.disposition, "identical");
+  assert.equal(existing.id, undefined);
+  assert.equal(fresh.scan().undo, undefined);
+  assert.equal(fresh.preview(review, true).disposition, "blocked");
+  rmSync(join(dir, "boundary-pilot.json"));
+  const partial = fresh.preview(custom, true);
+  assert.equal(partial.disposition, "blocked");
+  assert.throws(() => fresh.apply(initial.id), /stale/);
+  assert.equal(readFileSync(join(dir, "boundary-pilot.mjs"), "utf8"), initial.files["boundary-pilot.mjs"]);
 });
 
 test("checkout picker requires consent, excludes links and git, and lists names only", async t => {

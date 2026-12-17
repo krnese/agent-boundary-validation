@@ -15,8 +15,8 @@ const workspace = z.number().int().min(0).max(roots.length - 1).default(0);
 function inventory(index) {
   return { ...pilots[index].scan(), roots, workspace: index };
 }
-const server = new McpServer({ name: "agent-boundary-manager", version: "0.4.0" });
-const resourceUri = "ui://agent-boundary/resources.html";
+const server = new McpServer({ name: "agent-boundary-manager", version: "0.6.0" });
+const resourceUri = "ui://agent-boundary/deployment.html";
 const bundle = await build({
   entryPoints: [fileURLToPath(new URL("./view.mjs", import.meta.url))],
   bundle: true, write: false, minify: true, platform: "browser", format: "iife",
@@ -69,8 +69,8 @@ registerAppTool(server, "inspect_user_declarations", {
   content: [{ type: "text", text: "User declaration scan complete." }],
   _meta: { sources: personalInventory() },
 }));
-appTool("preview_pilot", "Preview new files and run synthetic checks.", options.extend({ workspace }),
-  ({ workspace, ...intent }) => pilots[workspace].preview(intent));
+appTool("preview_pilot", "Compare candidate files and run synthetic checks.", options.extend({ workspace, compareExisting: z.boolean().default(false) }),
+  ({ workspace, compareExisting, ...intent }) => pilots[workspace].preview(intent, compareExisting));
 if (writable) {
   const confirmation = { workspace, id: z.string().uuid(), confirmed: z.literal(true) };
   for (const action of ["apply", "undo"]) {

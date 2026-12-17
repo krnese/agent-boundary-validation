@@ -1,8 +1,9 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import { buildPlan, defaultsFor, workloads } from "./catalogue.mjs";
 import { kinds, resourceRule, withResources } from "./resources.mjs";
+import { archive, comparePolicy, deploymentFiles, teamSlug } from "./deployment.mjs";
 
-const app = new App({ name: "Boundary Manager", version: "0.4.0" });
+const app = new App({ name: "Boundary Manager", version: "0.6.0" });
 const el = id => document.getElementById(id);
 let state, plan;
 let personal;
@@ -30,6 +31,8 @@ function status(message, error = false) {
 function clearPlan() {
   plan = undefined;
   report = undefined;
+  el("packageReview").open = false;
+  el("packageFiles").replaceChildren();
   for (const id of ["changes", "handoff", "manual", "evidence", "decisions"]) el(id).open = false;
   el("consent").checked = false;
   el("apply").disabled = true;
@@ -46,6 +49,8 @@ function render(data, preserve = false) {
     el("workspace").value = String(data.workspace);
     el("chooseRoot").hidden = data.roots.length < 2;
     personal = undefined;
+    el("team").value = "";
+    el("baseline").value = "";
     resources.length = 0;
     el("builder").open = false;
     el("addRule").reset();
@@ -64,7 +69,7 @@ function render(data, preserve = false) {
     line.textContent = `${item.present ? "Present" : "Not found"} · ${item.location}`;
     return line;
   }));
-  el("collision").textContent = data.occupied ? "Pilot path already occupied. No overwrites. Only the handoff can be generated." : "";
+  el("collision").textContent = data.occupied ? "Existing pilot path. Compare the two files without overwriting them." : "";
   el("rollback").hidden = !data.undo;
   el("remove").checked = false;
   el("undo").disabled = true;
@@ -112,7 +117,7 @@ async function run(action) {
     await action();
   } catch (error) {
     clearPlan();
-    if (state) {
+    if (state && el("recommend").hidden) {
       el("workspace").value = String(state.workspace);
       step("discover");
     }
@@ -124,7 +129,9 @@ async function run(action) {
 
 function updateReport() {
   const open = report.gaps.filter(gap => gap.status !== "verified").length;
-  el("report").textContent = JSON.stringify({ ...report, outstanding: open }, null, 2);
+  report.outstanding = open;
+  el("report").textContent = JSON.stringify(report, null, 2);
+  if (el("packageReview").open) showPackage();
   el("evidence").querySelector("summary").textContent = `Evidence and gaps · ${open} outstanding · select to copy`;
   el("live").textContent = `${open} of ${report.gaps.length} live checks outstanding. Offline tests do not prove enforcement.` +
     (resources.length ? ` Separately, ${resources.length} named requests remain unverified.` : "");
@@ -134,22 +141,57 @@ function updateReport() {
     : "No outstanding managed checks recorded. The proposal still contains the full selected baseline.";
 }
 
+function packageFiles() {
+  return deploymentFiles({ report, plan, resources, team: el("team").value });
+}
+
+function showPackage() {
+  el("packageFiles").replaceChildren();
+  for (const [path, text] of Object.entries(packageFiles())) {
+    const entry = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = path;
+    const content = document.createElement("pre");
+    content.textContent = text;
+    entry.append(summary, content);
+    el("packageFiles").append(entry);
+  }
+}
+el("packageReview").ontoggle = () => {
+  if (report && el("packageReview").open) showPackage();
+};
+
 function offerDownload(button, source, filename) {
   if (!app.getHostCapabilities()?.downloadFile) return;
   el(button).hidden = false;
   el(button).onclick = async () => {
     try {
-      const resource = { uri: `file:///${filename}`, mimeType: "application/json", text: el(source).textContent };
+      const payload = source ? { mimeType: "application/json", text: el(source).textContent }
+        : { mimeType: "application/zip", blob: archive(packageFiles()) };
+      const resource = { uri: `file:///${filename}`, ...payload };
       const result = await app.downloadFile({ contents: [{ type: "resource", resource }] });
-      if (result.isError) status("Download cancelled or denied. Select the JSON to copy it.", true);
+      if (result.isError) status("Download cancelled or denied. Expand the preview to copy files.", true);
       else status("Download request accepted by the host.");
     } catch (error) {
-      status(`Download unavailable: ${error.message}. Select the JSON to copy it.`, true);
+      status(`Download unavailable: ${error.message}. Expand the preview to copy files.`, true);
     }
   };
 }
 
-function handoff(intent, labels, proposal) {
+function handoff(intent, labels, proposal, policyComparison, team) {
+  const policyStatus = !policyComparison ? "Existing policy not compared."
+    : `Supplied fragment: ${policyComparison.matching.length} matching. Missing: ${policyComparison.missing.join(", ") || "none"}. Conflicts: ${policyComparison.conflicts.join(", ") || "none detected"}.`;
+  el("preflight").textContent = [
+    `${state.hooks.length} existing hook files. Combined behavior unverified.`,
+    `Administrator review only. ${policyStatus}`,
+    team ? `Pilot team: ${team} · membership not verified.` : "No team mapping requested.",
+  ].join("\n");
+  el("packageScope").textContent = [
+    plan ? "Proposed hook pair" : "No hooks requested",
+    "managed candidate", team ? "team mapping and profile" : null, "validation plan", "evidence", "rollback",
+    resources.length ? "named requests" : null,
+  ].filter(Boolean).join(" · ");
+  offerDownload("downloadPackage", null, "boundary-review.zip");
   el("resourceHandoff").hidden = !resources.length;
   el("resourceHandoff").open = false;
   el("resourceJson").textContent = JSON.stringify(resources, null, 2);
@@ -162,7 +204,8 @@ function handoff(intent, labels, proposal) {
     resourceRequests: resources.map(({ target, ...request }) => request),
     groups: intent.groups, additionalNames: intent.extra.length, userScan: Boolean(personal),
     declarations: counts, proposalSha256: plan?.digest ?? null, offlinePassed: plan?.checks.length ?? null,
-    installation: plan ? "preview" : state.occupied ? "existing files not tested" : "no repository changes",
+    installation: plan ? { create: "preview", identical: "existing files match proposal", blocked: "blocked by existing files" }[plan.disposition] : "no repository changes",
+    applied: false, policyComparison, hookComparison: plan?.changes ?? [], teamMappingRequested: Boolean(team),
     offline: plan ? { ...plan.runtime, denied: plan.checks.filter(c => c.outcome === "deny").length,
       deferred: plan.checks.filter(c => c.outcome === "defer").length } : null,
     basis: "Automated offline checks; live verdicts are manual and not certification.", gaps: proposal.gaps, rollback,
@@ -377,7 +420,7 @@ function recommend() {
     }
     el("recommendations").append(section);
   }
-  el("preview").textContent = proposal.repository && !state.occupied ? "Validate proposal →" : "Prepare handoff →";
+  el("preview").textContent = proposal.repository ? "Generate and validate →" : "Generate handoff →";
 }
 
 el("next").onclick = el("revise").onclick = () => {
@@ -412,30 +455,34 @@ el("rules").onsubmit = event => {
     clearPlan();
     const { intent, labels, proposal } = selection();
     const { review, groups, extra } = intent;
-    if (proposal.repository && !state.occupied) plan = await call("preview_pilot", { review, groups, extra, workspace: state.workspace });
-    handoff(intent, labels, proposal);
+    const team = teamSlug(el("team").value);
+    const comparison = comparePolicy(proposal.managed, el("baseline").value);
+    if (proposal.repository) plan = await call("preview_pilot", { review, groups, extra, workspace: state.workspace, compareExisting: true });
+    handoff(intent, labels, proposal, comparison, team);
     el("diff").replaceChildren();
     step("results");
     el("changes").hidden = !plan;
-    el("previewHelp").hidden = !plan || state.writable;
+    el("previewHelp").hidden = plan?.disposition !== "create" || state.writable;
     el("decisions").hidden = !plan;
-    el("confirm").hidden = !plan || !state.writable;
+    el("confirm").hidden = plan?.disposition !== "create" || !state.writable;
     if (!plan) {
-      el("summary").textContent = state.occupied ? "Existing pilot files not evaluated. No hook preview." : "No repository denials selected. No files proposed.";
+      el("summary").textContent = "No repository denials selected. No hook files proposed.";
       status("Handoff ready. No hook tests run.");
       return;
     }
-    for (const [name, text] of Object.entries(plan.files)) {
+    for (const { name, status } of plan.changes) {
       const label = document.createElement("strong");
-      label.textContent = `+ .github/hooks/${name}`;
+      label.textContent = `${status} · .github/hooks/${name}`;
       const code = document.createElement("pre");
-      code.textContent = text;
+      code.textContent = plan.files[name];
       el("diff").append(label, code);
     }
-    const summary = `${plan.checks.length} synthetic checks passed. No files changed.`;
+    const summary = `${plan.checks.length} synthetic checks passed. ${report.installation}. No files changed.`;
     el("summary").textContent = summary;
     el("checks").textContent = plan.checks.map(c => `${c.outcome} · ${c.tool}`).join("\n");
-    status(state.writable ? "Review the additions before applying." : "");
+    if (plan.disposition === "blocked") status("Existing files differ or the pair is incomplete. Apply blocked. Review the candidate separately.", true);
+    else if (plan.disposition === "identical") status("Both files already match. No installation needed.");
+    else status(state.writable ? "Review the additions before applying." : "");
   });
 };
 el("consent").onchange = () => { el("apply").disabled = !el("consent").checked; };
@@ -445,6 +492,7 @@ el("apply").onclick = () => run(async () => {
   el("confirm").hidden = true;
   el("summary").textContent = "Installed and compared with the preview. Verify live behavior separately.";
   report.installation = "files matched preview at installation";
+  report.applied = true;
   updateReport();
   status("Added two hook files. Review the Git diff and verify in a fresh session.");
 });

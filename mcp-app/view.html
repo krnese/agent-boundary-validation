@@ -44,6 +44,8 @@
   #builder { border:1px solid var(--line); padding:10px; border-radius:8px }
   #ruleList article { margin:10px 0; padding-top:8px; border-top:1px solid var(--line); overflow-wrap:anywhere }
   #ruleList button { margin-left:8px }
+  textarea { display:block; width:100%; box-sizing:border-box; font:12px/1.5 monospace }
+  #preflight { white-space:pre-line; border-left:3px solid var(--accent); padding-left:10px }
 </style>
 <header><h1>Boundary Manager</h1><small id="mode">Connecting…</small></header>
 <p id="root"></p>
@@ -129,13 +131,23 @@
     </div>
     <p id="warning" hidden>Blocks builds, edits, delegation and MCP calls, including this app when the hook applies. Use a separate review checkout.</p>
     </details>
-    <div class="row actions"><button type="button" id="back">← Workload</button><button class="primary" id="preview">Validate proposal →</button></div>
+    <details>
+      <summary>Administrator options · optional</summary>
+      <label>Pilot team slug <input id="team" type="text" placeholder="support-pilot" maxlength="100" autocomplete="off"></label>
+      <p class="note">Leave blank to omit team targeting. A team policy affects members across repositories.</p>
+      <label>Compare with a sanitized settings fragment (JSON)
+        <textarea id="baseline" rows="4" maxlength="65536" placeholder='{"sandbox":{"enabled":true}}' spellcheck="false"></textarea>
+      </label>
+      <p class="note">Approved non-sensitive keys only. Values stay in this view. No automatic policy merge or installation.</p>
+    </details>
+    <div class="row actions"><button type="button" id="back">← Workload</button><button class="primary" id="preview">Generate and validate →</button></div>
   </form>
   <p id="collision"></p>
 </section>
 <section id="results" hidden>
   <h2>Validation results</h2>
   <p id="summary"></p>
+  <p id="preflight"></p>
   <p id="live"></p>
   <details id="resourceHandoff" hidden>
     <summary>Resource rules · separate handoff with target names</summary>
@@ -143,7 +155,7 @@
     <pre id="resourceJson"></pre>
     <button id="downloadResources" hidden>Download named rules</button>
   </details>
-  <details id="changes"><summary>View changes · two new hook files</summary><div id="diff"></div></details>
+  <details id="changes"><summary>View changes · hook comparison</summary><div id="diff"></div></details>
   <details id="decisions"><summary>Offline decisions</summary><pre id="checks"></pre>
   <p>Defer means normal permissions still apply. Live Copilot execution is unverified.</p></details>
   <div id="confirm" hidden>
@@ -151,6 +163,14 @@
     <button class="primary" id="apply" disabled>Apply locally</button>
   </div>
   <p id="previewHelp" hidden>Preview only. Run setup with --enable-writes and restart the server to enable confirmed additions.</p>
+  <h2>Configuration package</h2>
+  <p id="packageScope"></p>
+  <p class="note">Review before sharing: includes exact tool names, resource targets, team and evidence IDs when supplied. Extract outside the checkout. Never replace existing policy.</p>
+  <button id="downloadPackage" class="primary" hidden>Download package (.zip)</button>
+  <details id="packageReview">
+    <summary>Review or copy package files</summary>
+    <div id="packageFiles"></div>
+  </details>
   <div class="row actions">
     <button id="revise">← Recommendations</button>
     <button id="admin">Administrator handoff</button>
