@@ -5,6 +5,8 @@ local additions in the same session. **No ZIP is required.** No MCP endpoint
 names are required for presets. **The default server has no write tools.** Start with a disposable
 clone, not a checkout containing sensitive data.
 
+[Quick start](#quick-start-no-json-editing) · [Screenshot walkthrough](#screenshot-walkthrough) · [Advanced designer](#policy-and-hook-designer)
+
 ## Rollout: local trial → repository → enterprise
 
 These are three separate decisions. A local success is evidence for a review,
@@ -109,15 +111,8 @@ With multiple targets specify the zero-based workspace index. **Report results
 to Copilot** sends only a summary where the host supports chat messages.
 Live enforcement needs a fresh client session and observed behavior.
 
-For guided discovery instead, ask "Open Boundary Manager" or select **Discovery**:
-
-1. **Discover:** confirm the checkout and workload. User-level discovery is optional.
-2. **Recommend:** open **Resource and rule builder** to name specific targets.
-   Review the local, administrator and application-owner actions.
-   Adjust only what you need under **Customize recommendations**.
-3. **Review and validate:** inspect **View changes** and the destination of
-   each proposed file. Apply only the changes you approve. Use the optional
-   [configuration package](#configuration-package) for offline review.
+For guided discovery instead, ask "Open Boundary Manager" or select **Discovery**.
+Follow the [screenshot walkthrough](#screenshot-walkthrough) below.
 
 ### Setup options
 
@@ -171,6 +166,39 @@ Use a supported host; the text response is not an enforcement test.
 
 </details>
 
+## Screenshot walkthrough
+
+These screenshots show the v0.8 MCP App with a synthetic checkout and
+`--enable-writes`. In **Preview only**, you can still review proposals but
+won't see the approval controls. If Copilot opens directly on the review
+screen, use **Customize** to change rules or **Discovery** to check the target.
+
+### 1. Discover the checkout
+
+Check the path under **Boundary Manager**. Select **Customer support and
+diagnostics**, then **See recommendations**. Use **Include user MCP declarations**
+only if you want to inspect personal integrations too.
+
+![Discover shows two project declarations and the selected support workload.](screenshots/discover.png)
+
+### 2. Review recommendations and add rules
+
+Review what the local hook can do and what needs an administrator or application
+owner. Open **Resource and rule builder** for [named restrictions](#name-resources-in-step-2).
+Use the [policy and hook designer](#policy-and-hook-designer) only if you need
+to model additional managed settings or lifecycle events.
+
+![Recommendations grouped by local hook, administrator and application owners, with customization options below.](screenshots/recommend.png)
+
+### 3. Validate before applying
+
+Expand **View changes** and **Offline decisions**. In this example the engineer
+added a server denial and a tool denial. The proposed hooks and CLI settings
+require separate approvals. The synthetic checks passed, but the live checks
+are still outstanding. [Verify behavior in a fresh session](#prove-the-behavior-and-undo).
+
+![Review screen with 17 synthetic checks passed, 10 live checks outstanding and two unchecked approvals.](screenshots/validate.png)
+
 ## What the presets recommend
 
 | Workload | Additional local denials | Additional owner checks |
@@ -190,6 +218,11 @@ Copilot can suggest a preset with the `workload` argument to `open_boundary_mana
 Choose a resource, pick or type the target, select an action and decision,
 then **Add rule**. Remove a row to replace it. Refreshing or switching checkouts
 clears the list. Changing workloads retains explicit rules in the same checkout.
+
+Here the `demo-server` access denial is already listed. The `demo.send` tool
+denial is still a draft. Select **Add rule** to include it, then **Review and validate**.
+
+![Resource builder with demo.send selected, execute as the action and Deny as the decision.](screenshots/rules.png)
 
 | Example request | What happens |
 |---|---|
@@ -271,6 +304,12 @@ managed key. Check **Accepted value shape**, enter its JSON value and select
 additional entry. The editable composition can be reused in another session.
 Use only non-sensitive examples. **Review and validate** shows a simulation,
 not the policy actually delivered by GitHub.
+
+Here `permissions.ask` is already in **Composition**. The sample `sessionEnd`
+hook is still in the editor. Select **Append hook design** to include it or
+clear the field before continuing. Appending a design does not run the command.
+
+![Advanced designer showing the CLI target, Git push approval fragment and a draft sessionEnd hook.](screenshots/designer.png)
 
 Example: use the support workload, set `support-pilot` in Administrator options
 and paste this in **Composition**:
