@@ -22,8 +22,8 @@ function inventory(index, state = pilots[index].scan()) {
   return { ...state, roots, workspace: index, userSettings,
     settingsUndo: { repository: repoSettings[index].undoId, user: personalSettings?.undoId } };
 }
-const server = new McpServer({ name: "agent-boundary-manager", version: "0.7.0" });
-const resourceUri = "ui://agent-boundary/session.html";
+const server = new McpServer({ name: "agent-boundary-manager", version: "0.8.0" });
+const resourceUri = "ui://agent-boundary/composition.html";
 const bundle = await build({
   entryPoints: [fileURLToPath(new URL("./view.mjs", import.meta.url))],
   bundle: true, write: false, minify: true, platform: "browser", format: "iife",

@@ -1,3 +1,5 @@
+import { compose } from "./policy.mjs";
+
 export const workloads = {
   support: {
     title: "Customer support and diagnostics",
@@ -115,14 +117,12 @@ export function buildPlan(intent, labels) {
   if (intent.cleanup || selected.has("case")) selected.add("retention");
   if (intent.audit) selected.add("audit");
 
-  const managed = {};
+  const fragments = [];
   const gaps = [];
   for (const { settings, ...control } of controls) {
     if (!selected.has(control.id)) continue;
-    for (const [key, values] of Object.entries(settings ?? {})) {
-      managed[key] = { ...managed[key], ...values };
-    }
+    if (settings) fragments.push(settings);
     gaps.push({ ...control, status: "unverified" });
   }
-  return { managed, gaps, repository: review || groups.length > 0 || extra.length > 0 };
+  return { managed: compose(...fragments), gaps, repository: review || groups.length > 0 || extra.length > 0 };
 }

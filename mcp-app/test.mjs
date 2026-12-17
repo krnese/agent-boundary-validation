@@ -9,13 +9,88 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { manager, personalInventory } from "./manager.mjs";
 import { buildPlan, defaultsFor } from "./catalogue.mjs";
-import { cliSettings, resourceRule, withResources } from "./resources.mjs";
+import { cliSettings, managedRules, resourceRule, withResources } from "./resources.mjs";
+import { compose, design } from "./policy.mjs";
+import { hookMap, policy } from "./schema.mjs";
 import { settingsManager } from "./settings.mjs";
 import { archive, comparePolicy, deploymentFiles, teamSlug } from "./deployment.mjs";
 import { unzipSync, strFromU8 } from "fflate";
 
 const custom = { review: false, groups: ["edit"], extra: ["demo-update"] };
 const review = { review: true, groups: [], extra: [] };
+
+test("fragments preserve nested restrictions, intersect grants and reject conflicts", () => {
+  const preset = buildPlan(defaultsFor("support"), []).managed;
+  const restrictions = managedRules([
+    resourceRule("file", "**/*.env", "read", "deny"),
+    resourceRule("directory", "reports", "write", "approval"),
+    resourceRule("tool", "demo", "execute", "conditional"),
+  ]);
+  const result = compose(preset, restrictions, {
+    permissions: { allow: ["Read(/public/**)"], deny: ["Shell(deploy)"] },
+    sandbox: { userPolicy: { filesystem: { deniedPaths: ["private"] } } },
+  }, { permissions: { allow: ["Read(/other)"] } });
+  assert.deepEqual(result.permissions.deny, ["Read(/**/*.env)", "Shell(deploy)"]);
+  assert.deepEqual(result.permissions.ask, ["Edit(/reports/**)"]);
+  assert.deepEqual(result.permissions.allow, []);
+  assert.equal(result.sandbox.userPolicy.network.allowLocalNetwork, false);
+  assert.deepEqual(result.sandbox.userPolicy.filesystem.deniedPaths, ["private"]);
+  assert.throws(() => compose(preset, { sandbox: { allowBypass: true } }), /Conflicting/);
+  assert.throws(() => compose({ sandbox: { typo: true } }), /sandbox/);
+});
+
+test("overlapping teams combine before enterprise restrictions and overridable defaults", () => {
+  const common = "Shell(git push *)";
+  const result = design({}, {
+    enterprise: { permissions: { ask: ["Shell(publish)"], allow: ["Read(/one)", "Read(/two)"] }, model: { overridable: "auto" } },
+    teams: {
+      first: { permissions: { ask: [common, "Shell(test)"], allow: ["Read(/one)"] }, model: "fusion" },
+      second: { permissions: { ask: [common], allow: ["Read(/two)", "Read(/three)"] } },
+    },
+  });
+  assert.deepEqual(result.preview.effective.permissions.ask, ["Shell(publish)", common]);
+  assert.deepEqual(result.preview.effective.permissions.allow, ["Read(/one)", "Read(/two)"]);
+  assert.equal(result.preview.effective.model, "fusion");
+  assert.ok(result.preview.trace.some(item => item.source.includes("overridden")));
+  assert.ok(result.preview.warnings.some(w => w.includes("overlap")));
+  assert.throws(() => design({}, { teams: { pilot: { telemetry: { enabled: true } } } }), /team/);
+});
+
+test("device settings and unsupported client combinations stay separate and unverified", () => {
+  const result = design({ features: { computerUse: false } }, {
+    device: { allowManagedHooksOnly: true, sandbox: { userPolicy: { network: { blockedHosts: ["example.invalid"] } } } },
+  }, "", "VS Code");
+  assert.equal(result.preview.effective.features, undefined);
+  assert.ok(result.preview.warnings.some(w => w.includes("unsupported")));
+  assert.ok(result.preview.warnings.some(w => w.includes("hook")));
+  assert.throws(() => policy(result.device), /fragment/);
+  assert.throws(() => policy({ remoteControl: { mode: "requireSSO" } }), /SSO/);
+  assert.throws(() => policy({ allowedMcpServers: [{ serverName: "one", serverCommand: ["two"] }] }), /allowedMcpServers/);
+  assert.throws(() => policy({ telemetry: { headers: { Authorization: "not-a-placeholder" } } }), /headers/);
+  assert.throws(() => policy({ permissions: { defaultMode: "invalid" } }), /defaultMode/);
+});
+
+test("package routes pilot, additional team, device and ordered lifecycle designs separately", () => {
+  const hooks = { sessionStart: [{ type: "prompt", prompt: "Review the plan" }, { exec: "example-check" }],
+    postToolUse: [{ type: "http", url: "https://example.invalid/hook" }] };
+  const composition = design(buildPlan(defaultsFor("support"), []).managed, {
+    hooks, device: { allowManagedMcpServersOnly: true }, teams: { ops: { permissions: { deny: ["Shell(deploy)"] } } },
+    enterprise: { model: "simulation-only" },
+  }, "pilot");
+  const files = deploymentFiles({ composition, team: "pilot", resources: [], report: { gaps: [] } });
+  assert.deepEqual(JSON.parse(files["review-only/hook-design.json"]).hooks, hooks);
+  assert.ok(!Object.keys(files).some(path => path.startsWith("repository/")));
+  assert.deepEqual(JSON.parse(files["administrator/copilot/team-mappings.json"]), {
+    "boundary-pilot.json": ["pilot"], "team-ops.json": ["ops"],
+  });
+  assert.ok(JSON.parse(files["administrator/managed-settings.json"]).telemetry);
+  assert.equal(JSON.parse(files["administrator/copilot/teams/boundary-pilot.json"]).telemetry, undefined);
+  assert.deepEqual(JSON.parse(files["administrator/device-review.json"]), { allowManagedMcpServersOnly: true });
+  assert.doesNotMatch(JSON.stringify(files), /simulation-only/);
+  assert.throws(() => hookMap({ preToolUse: [hooks.sessionStart[0]] }), /preToolUse/);
+  assert.throws(() => hookMap({ sessionEnd: [{ exec: "check", bash: "other" }] }), /sessionEnd/);
+  assert.throws(() => hookMap({ madeUp: [] }), /Hook design/);
+});
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "boundary-app-")));

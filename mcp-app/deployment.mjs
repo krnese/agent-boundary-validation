@@ -1,4 +1,5 @@
 import { strToU8, zipSync } from "fflate";
+import { teamProfile } from "./policy.mjs";
 
 export function comparePolicy(candidate, text) {
   if (!text.trim()) return null;
@@ -33,15 +34,26 @@ export function teamSlug(input) {
   return slug;
 }
 
-export function deploymentFiles({ report, plan, resources, team, cliPlan }) {
+export function deploymentFiles({ report, plan, resources, team, cliPlan, composition }) {
   const slug = teamSlug(team);
   const files = {};
   const json = (name, value) => { files[name] = JSON.stringify(value, null, 2) + "\n"; };
-  const policy = report.managedProposal;
+  const policy = composition?.candidate ?? report.managedProposal;
   json("administrator/managed-settings.json", policy);
+  const mappings = {};
   if (slug) {
-    json("administrator/copilot/teams/boundary-pilot.json", policy);
-    json("administrator/copilot/team-mappings.json", { "boundary-pilot.json": [slug] });
+    json("administrator/copilot/teams/boundary-pilot.json", teamProfile(policy));
+    mappings["boundary-pilot.json"] = [slug];
+  }
+  for (const [name, profile] of Object.entries(composition?.teams ?? {})) {
+    const filename = `team-${teamSlug(name)}.json`;
+    mappings[filename] = [name];
+    json(`administrator/copilot/teams/${filename}`, profile);
+  }
+  if (Object.keys(mappings).length) json("administrator/copilot/team-mappings.json", mappings);
+  if (composition && Object.keys(composition.device).length) json("administrator/device-review.json", composition.device);
+  if (composition && Object.keys(composition.hooks).length) {
+    json("review-only/hook-design.json", { version: 1, hooks: composition.hooks });
   }
   if (plan) {
     for (const [name, content] of Object.entries(plan.files)) files[`repository/.github/hooks/${name}`] = content;
@@ -68,11 +80,12 @@ export function deploymentFiles({ report, plan, resources, team, cliPlan }) {
     `Repository: ${report.installation}. Never overwrite existing files. Use the app for confirmed additions.`,
     "Hook checks exercise the proposed script only. Follow validation-plan.json in a fresh session.",
     "Administrator: compare managed-settings.json with effective device and enterprise policies. Do not replace defaults.",
-    slug ? `Pilot team: ${slug}. Review the copilot/ fragments in .github-private. Merge mappings, preserve stricter settings and check team membership across repositories.`
+    Object.keys(mappings).length ? `Teams: ${Object.values(mappings).flat().join(", ")}. Review copilot/ fragments in .github-private. Merge mappings, preserve stricter settings and check overlapping membership.`
       : "No team selected. No mapping generated. Do not apply globally.",
-    report.policyComparison ? `Conflicting keys: ${report.policyComparison.conflicts.join(", ") || "none in supplied comparison"}.`
+    report.policyComparison ? `Conflicts in supplied comparison: ${report.policyComparison.conflicts}. Review the comparison in the app.`
       : "No existing policy compared. Administrator review required.",
     "Resource requests are not policy. Review identifiers and evidence before sharing. See rollback.json before making changes.",
+    "Never copy review-only hook designs into a trusted checkout without reviewing every action. Device settings are separate from team policy.",
   ].join("\n") + "\n";
   return files;
 }

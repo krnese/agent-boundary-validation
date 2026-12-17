@@ -38,7 +38,35 @@ export function resourceRule(kind, input, action, decision) {
     ? "CLI settings · disable named MCP server" : "Application owner · service authorization required";
   if (kind === "endpoint") route = decision === "deny"
     ? "CLI settings · URL denial, not network isolation" : "Network administrator · destination policy required";
+  if (["file", "directory", "command"].includes(kind) && decision !== "conditional" ||
+      kind === "endpoint" && decision === "approval") route = "Managed permission candidate · administrator review";
   return { kind, target, action, decision, route, status: "unverified" };
+}
+
+export function managedRules(resources) {
+  const deny = [];
+  const ask = [];
+  const servers = [];
+  for (const { kind, action, decision, target } of resources) {
+    if (decision === "conditional") continue;
+    const rules = decision === "deny" ? deny : ask;
+    if (kind === "file" || kind === "directory") {
+      if (action !== "write") rules.push(`Read(/${target})`);
+      if (action !== "read") rules.push(`Edit(/${target})`);
+    }
+    if (kind === "command") {
+      rules.push(`Shell(${target})`);
+      if (target === "git push") rules.push("Shell(git push *)");
+    }
+    if (kind === "endpoint") rules.push(`Domain(${target})`);
+    if (kind === "server" && action === "access" && decision === "deny" && /^[a-zA-Z0-9_./-]+$/.test(target)) {
+      servers.push({ serverName: target });
+    }
+  }
+  return {
+    ...(ask.length || deny.length ? { permissions: { ...(ask.length && { ask }), ...(deny.length && { deny }) } } : {}),
+    ...(servers.length ? { deniedMcpServers: servers } : {}),
+  };
 }
 
 export function cliSettings(rules) {

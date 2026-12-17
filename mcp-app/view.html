@@ -131,6 +131,23 @@
     </div>
     <p id="warning" hidden>Blocks builds, edits, delegation and MCP calls, including this app when the hook applies. Use a separate review checkout.</p>
     </details>
+    <details id="designer">
+      <summary>Policy and hook designer · advanced</summary>
+      <p>Simulate policy before rollout. Nothing here is installed locally or executed. Use synthetic values only. Named fragments and hook designs appear in the optional export.</p>
+      <label>Target client <select id="client"></select></label>
+      <label>Managed setting <select id="key"></select></label>
+      <p id="keyInfo" class="note"></p>
+      <details><summary>Accepted value shape</summary><pre id="valueSchema"></pre></details>
+      <label>Value (JSON)<textarea id="settingValue" rows="3" spellcheck="false"></textarea></label>
+      <button type="button" id="addSetting">Add policy fragment</button>
+      <label>Hook event <select id="event"></select></label>
+      <label>One hook (JSON)<textarea id="hookValue" rows="3" spellcheck="false" placeholder='{"type":"command","command":"node reviewed-check.mjs"}'></textarea></label>
+      <button type="button" id="addHook">Append hook design</button>
+      <label>Composition · edit or reuse as JSON
+        <textarea id="composition" rows="8" maxlength="65536" spellcheck="false" placeholder='{"fragments":[],"enterprise":{},"teams":{},"device":{},"hooks":{}}'></textarea>
+      </label>
+      <p class="note">Enterprise is a simulation input only. Teams are additional profiles for export; simulate membership in all listed teams. Use Administrator options for the main pilot slug. Device settings stay separate. Header values must be placeholders.</p>
+    </details>
     <details>
       <summary>Administrator options · optional</summary>
       <label>Pilot team slug <input id="team" type="text" placeholder="support-pilot" maxlength="100" autocomplete="off"></label>
@@ -152,6 +169,14 @@
   <p id="reviewScope"></p>
   <p id="summary"></p>
   <p id="preflight"></p>
+  <details id="simulation">
+    <summary>Policy simulation · not verified enforcement</summary>
+    <p id="clientSummary"></p>
+    <p>Exact selectors only. Deny precedes ask, then allow. Verify versions, platform policy, client support and team membership separately.</p>
+    <pre id="trace"></pre>
+    <pre id="effective"></pre>
+    <div id="hookSummary"></div>
+  </details>
   <p id="live"></p>
   <details id="resourceHandoff" hidden>
     <summary>Resource rules · separate handoff with target names</summary>
@@ -197,7 +222,7 @@
   <details id="handoff">
   <summary>Managed settings proposal</summary>
   <p id="adminGaps"></p>
-  <p>Proposal only. Ask the administrator to merge supported keys into a pilot team policy, preserving existing restrictions. Do not replace enterprise defaults. Mandatory sandboxing can block unsupported clients.</p>
+  <p>Full proposal, not a team file. Use only team-eligible keys for a pilot. Preserve stricter restrictions. Mandatory sandboxing can block unsupported clients.</p>
   <pre id="candidate"></pre>
   <div id="governance" hidden>
     <p>Send this candidate and pilot team slug to Copilot to prepare a governance PR. No repository changes or publication without further approval.</p>

@@ -5,6 +5,71 @@ local additions in the same session. **No ZIP is required.** No MCP endpoint
 names are required for presets. **The default server has no write tools.** Start with a disposable
 clone, not a checkout containing sensitive data.
 
+## Rollout: local trial → repository → enterprise
+
+These are three separate decisions. A local success is evidence for a review,
+not permission to publish or a guarantee that other clients enforce the policy.
+
+### 1. Engineer: try the controls locally
+
+1. Follow the [quick start](#quick-start-no-json-editing) in a disposable clone.
+   Start in preview mode. Confirm the checkout and select a workload. Use
+   **Customize** to add restrictions. Use synthetic resources, not real case data.
+2. Review the exact changes, switch to write-enabled setup when approved, then
+   confirm hook and CLI settings additions separately. Leave them **uncommitted**.
+   An optional user setting affects other repositories immediately on supported
+   clients; it is not a way to isolate a pilot. Prefer the checkout scope.
+3. Ask **Check my Boundary Manager status**, then run the
+   [fresh-session checks](#prove-the-behavior-and-undo). Record the client,
+   version, tested revision, expected denial and a normal task that still works.
+   If either fails, stop and undo the additions. Confirm no unrelated files changed.
+
+### 2. Maintainer: make the behavior part of the repository
+
+1. In a feature branch, review `git status --short --untracked-files=all`.
+   For a successful pilot, stage **only the approved new files**. For example,
+   when the hook pair was approved:
+
+   ```sh
+   git add -- .github/hooks/boundary-pilot.json .github/hooks/boundary-pilot.mjs
+   git diff --cached
+   ```
+
+   If repository CLI settings were also approved, separately stage and review
+   `.github/copilot/settings.json`. Never commit user settings, personal paths,
+   administrator packages, review-only hook designs or raw evidence.
+2. Commit on that branch and open a repository PR. Include expected behavior,
+   affected clients, the synthetic test results and rollback instructions.
+   Have another engineer repeat the checks from a clean clone of the PR head.
+   Check existing hooks as well. Do not promote a review-only profile to a
+   development repository where it would block builds or edits.
+3. Merge after owner approval, then retest the merged revision. Supported
+   clients can now load the committed configuration. Folder trust, hook-source
+   restrictions and client support still apply. Repository files are editable,
+   **not enterprise enforcement**. Roll back with a reviewed revert of the PR.
+
+### 3. Administrator: pilot and promote managed settings
+
+1. In **Customize → Administrator options**, supply an enterprise team slug.
+   In the [designer](#policy-and-hook-designer), compare client support,
+   overrides and overlapping memberships. Resolve warnings with the responsible
+   owners. Record unsupported controls as gaps rather than marking them passed.
+2. Use the [chat handoff](#hand-off-and-verify) for a simple preset or review
+   the [package](#configuration-package) for a custom design. Extract outside
+   the checkout. In the enterprise's **`.github-private` repository**, propose
+   only the reviewed `copilot/teams/*.json` and `copilot/team-mappings.json`
+   changes. Merge with existing mappings and stricter settings; never copy the
+   entire package into a repository. Do not change global defaults for a pilot.
+3. After governance approval, validate a pilot member, a member of overlapping
+   teams and a nonmember in fresh sessions **outside** the product repository.
+   Check delivery, expected denials, normal work and unsupported clients.
+   Team policy follows members across repositories. Device-only settings and
+   machine-wide policy hooks require a separate endpoint administrator rollout.
+4. Only after those checks pass, open a separate governance PR to merge the
+   approved common controls into `copilot/managed-settings.json`. Recheck
+   exceptions and clients. Revert only the approved governance change if needed;
+   verify policy delivery again. Do not remove the repository protections by default.
+
 ## Quick start: no JSON editing
 
 Use Node.js 22+, npm, Git and a trusted VS Code version with MCP Apps support.
@@ -132,12 +197,15 @@ clears the list. Changing workloads retains explicit rules in the same checkout.
 | MCP server `demo-server` / access / deny | CLI `disabledMcpServers` entry; does not revoke access at the service |
 | Tool `demo.send` / execute / deny | Exact hook denial across all matching tool names, not a server-specific restriction |
 | Tool `demo.send` / execute / require approval | Unsupported locally; administrator review |
-| File `**/*.env` / read / deny | Pattern recorded for review; no local path enforcement |
-| Directory `reports` / write / require approval | Recursive request `reports/**`; no local path enforcement |
-| Endpoint `https://example.org` / connect / deny | CLI `deniedUrls` entry; origins only, no credentials, path or query. Not network isolation. |
+| File `**/*.env` / read / deny | Managed `Read(/**/*.env)` denial; no local path enforcement |
+| Directory `reports` / write / require approval | Managed `Edit(/reports/**)` prompt; no local path enforcement |
+| Endpoint `https://example.org` / connect / deny | CLI `deniedUrls` and managed `Domain` candidate; origins only, no credentials, path or query. Not network isolation. |
 | Command `git push` / execute / require approval | Managed settings candidate for Git pushes including arguments; conflicts with shell denial |
 
-Other command requests are review-only. No command runs and no endpoint is
+Other command denials and approval requests generate managed `Shell` selectors.
+Exact eligible server labels also generate managed deny matchers; a label is
+not server identity. Conditional access is never translated to a permission grant.
+No requested command runs and no endpoint is
 contacted. A request never overrides an existing denial. The picker offers
 declared servers, simple literal names from `tools` arrays and common tool names.
 These are not live tool discovery. Verify the exact client hook name; a server
@@ -195,6 +263,67 @@ Avoid concurrent edits while applying. Check `git status --short --untracked-fil
 and inspect new files before sharing them. A repository hook can affect
 other supported clients and users if you commit it.
 
+## Policy and hook designer
+
+In step 2 expand **Policy and hook designer**. Select the target client and
+managed key. Check **Accepted value shape**, enter its JSON value and select
+**Add policy fragment**. Choose an event and **Append hook design** for each
+additional entry. The editable composition can be reused in another session.
+Use only non-sensitive examples. **Review and validate** shows a simulation,
+not the policy actually delivered by GitHub.
+
+Example: use the support workload, set `support-pilot` in Administrator options
+and paste this in **Composition**:
+
+```json
+{
+  "fragments": [
+    { "permissions": { "deny": ["Read(/**/*.env)"] } },
+    { "sandbox": { "userPolicy": { "filesystem": { "deniedPaths": ["~/private"] } } } }
+  ],
+  "enterprise": { "model": { "overridable": "auto" } },
+  "teams": { "engineering": { "model": "fusion", "permissions": { "deny": ["Read(/**/*.env)"] } } },
+  "device": { "allowManagedHooksOnly": true },
+  "hooks": { "sessionEnd": [{ "type": "command", "command": "node reviewed-cleanup.mjs" }] }
+}
+```
+
+This models a pilot member also in `engineering`. The model default can be
+replaced; the example device restriction can prevent standalone repository
+hooks from firing. The example cleanup command is not supplied or executed.
+
+- `fragments` extend the preset. Nested restrictions are preserved, denials and
+  approval lists combine, and allowlists intersect by exact entries. Conflicting
+  scalar values stop composition. Review even an empty list: it is not omission.
+- `enterprise` is an optional simulation baseline, **never exported**. Only
+  eligible keys accept an `overridable` wrapper. `teams` are additional proposed
+  team files, not a copy of an existing confidential configuration. With a
+  primary slug the simulated member belongs to it and every listed team.
+  Without a slug the main candidate is simulated as a separate managed source.
+- For overlapping team permission lists, allow entries combine; ask and deny
+  entries intersect across declared lists before enterprise restrictions apply.
+  Deny takes priority over ask, then allow. The preview does not expand wildcards,
+  infer endpoint identity, determine actual memberships or emulate every client.
+  Unsupported and unresolved results are flagged. Confirm against
+  [GitHub's team examples](https://docs.github.com/en/copilot/how-tos/administer-copilot/manage-for-enterprise/use-managed-settings/scope-and-test-settings-for-teams).
+- `device` is an administrator review fragment. Windows learning mode `allow`
+  is native-device-only and reduces protection. Do not use it for enforcement.
+  Never enter literal secret headers. Header placeholders such as `${HEADER}`
+  are for review, not automatic secret substitution. Review provider commands,
+  telemetry destinations, permissions and plugin sources separately.
+- `hooks` is an ordered event map. Command, HTTPS and session-start prompt
+  designs are **review-only**. Only the bundled `preToolUse` pilot is eligible
+  for direct apply. CLI and cloud behavior differ; in particular cloud jobs
+  have no interactive approval prompt. Policy hooks are a separate administrator
+  responsibility, not a managed-settings key. Never run workspace-controlled
+  scripts with elevated privileges.
+
+The [catalogue](schema.mjs) tracks GitHub's supported keys and hook events.
+`npm run check:coverage` in this directory checks live reference names, selected
+nested groups and the client support table. The separate coverage workflow runs
+weekly and on app pushes. Network failures or changes in reference format fail
+the check for review. It does not certify semantics, client versions or behavior.
+
 ## Configuration package
 
 In step 2, optionally expand **Administrator options**. Enter the intended
@@ -214,7 +343,10 @@ the ZIP includes names and identifiers omitted from the standalone report.
 | `repository/.github/hooks/` | Exact proposed pair if requested. Use confirmed in-app apply; do not overwrite conflicting files. |
 | `repository/.github/copilot/settings.json` or `user/.copilot/settings.json` | CLI restriction candidate for the selected scope, if requested. |
 | `administrator/managed-settings.json` | Selected managed settings candidate for administrator review, not a global replacement. |
-| `administrator/copilot/teams/boundary-pilot.json` and `administrator/copilot/team-mappings.json` | Only generated with a team slug. Merge reviewed fragments into the corresponding `copilot/` paths in `.github-private`. Resolve naming conflicts first. |
+| `administrator/copilot/teams/boundary-pilot.json` | With a primary slug, only the team-eligible subset of the candidate. Review excluded controls separately. |
+| `administrator/copilot/teams/team-*.json` and `administrator/copilot/team-mappings.json` | Additional team files and mappings for all named teams. Merge reviewed fragments into `.github-private` and resolve naming conflicts first. |
+| `administrator/device-review.json` | Optional device-only handoff. Not a server-managed policy. |
+| `review-only/hook-design.json` | Optional ordered hook design. Never installed or run by Boundary Manager. |
 | `validation-plan.json` | Synthetic decisions and owner-specific live checks. |
 | `evidence.json` | Current verdicts, comparison, proposal digest and installation state. |
 | `resource-requests.json` | Optional named requests, not executable policy. |
@@ -227,8 +359,9 @@ pilot with the named team, and verify before considering wider rollout.
 
 ## Hand off and verify
 
-Enter a pilot team in **Administrator options**. On hosts with chat messaging,
-**Prepare governance PR in chat** sends the team slug and candidate settings to
+Enter a pilot team in **Administrator options**. For presets without named
+resources or advanced input on hosts with chat messaging,
+**Prepare governance PR in chat** sends the team slug and team-eligible settings to
 Copilot for a proposed diff. Confirm the governance repository and review the
 diff separately. The app does not create, publish or merge a PR itself.
 
@@ -251,7 +384,7 @@ and minimum client versions first. Compare pilot and nonmember behavior outside
 the review checkout. Unsupported or untested paths remain unverified.
 
 All live verdicts start **unverified**. They are manual attestations, not proof
-from the app. The report includes counts, policy fragments, test totals, manual
+from the app. The report includes counts, preset policy fragments, test totals, manual
 verdicts and references, not server names, paths or exact custom tool names.
 Do not enter sensitive values as references. Export before changing inputs,
 refreshing, restarting or undoing: the app does not persist review notes.

@@ -1,16 +1,71 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import { buildPlan, defaultsFor, workloads } from "./catalogue.mjs";
-import { cliSettings, kinds, resourceRule, withResources } from "./resources.mjs";
+import { cliSettings, kinds, managedRules, resourceRule, withResources } from "./resources.mjs";
+import { catalogue, clients, events, hookMap, keys, policy, set, support, teamKey } from "./schema.mjs";
+import { design, teamProfile } from "./policy.mjs";
 import { archive, comparePolicy, deploymentFiles, teamSlug } from "./deployment.mjs";
 
-const app = new App({ name: "Boundary Manager", version: "0.7.0" });
+const app = new App({ name: "Boundary Manager", version: "0.8.0" });
 const el = id => document.getElementById(id);
 let state, plan;
 let cliPlan;
+let composition;
 let personal;
 let report;
 let workload;
 const resources = [];
+
+function populate(id, values) {
+  el(id).replaceChildren(...values.map(value => new Option(value, value)));
+}
+populate("client", clients);
+populate("key", keys);
+populate("event", events);
+const definitions = catalogue();
+function keyInfo() {
+  const key = el("key").value;
+  el("keyInfo").textContent = `${support(key, el("client").value)} · ${teamKey(key) ? "team eligible" : "outside team profile"} · verify client version`;
+  const type = key.split(".").reduce((node, k) => node.properties[k], definitions);
+  el("valueSchema").textContent = JSON.stringify(type, null, 2);
+  el("settingValue").placeholder = type.enum?.map(v => JSON.stringify(v)).join(" or ") ??
+    ({ boolean: "true or false", array: "[...]", object: "{...}", string: '"value"' }[type.type] ?? "See accepted shape");
+}
+el("key").onchange = el("client").onchange = keyInfo;
+keyInfo();
+
+function readDesign() {
+  const text = el("composition").value.trim();
+  const input = text ? JSON.parse(text) : {};
+  if (!input || typeof input !== "object" || Array.isArray(input) ||
+      Object.hasOwn(input, "fragments") && !Array.isArray(input.fragments)) {
+    throw new Error("Use a composition object with an optional fragments array.");
+  }
+  return input;
+}
+
+function appendDesign(hook) {
+  try {
+    const input = readDesign();
+    if (hook) {
+      const event = el("event").value;
+      const hooks = hookMap(input.hooks ?? {});
+      (hooks[event] ??= []).push(JSON.parse(el("hookValue").value));
+      input.hooks = hookMap(hooks);
+    } else {
+      const fragment = {};
+      set(fragment, el("key").value, JSON.parse(el("settingValue").value));
+      (input.fragments ??= []).push(policy(fragment));
+    }
+    el("composition").value = JSON.stringify(input, null, 2);
+    el(hook ? "hookValue" : "settingValue").value = "";
+    clearPlan();
+    recommend();
+  } catch (error) {
+    status(error instanceof SyntaxError ? "Enter valid JSON for the value and composition." : error.message, true);
+  }
+}
+el("addSetting").onclick = () => appendDesign(false);
+el("addHook").onclick = () => appendDesign(true);
 
 function step(name) {
   const steps = ["discover", "recommend", "results"];
@@ -36,6 +91,7 @@ function clearPlan() {
   el("cliConsent").checked = false;
   el("applySettings").disabled = true;
   report = undefined;
+  composition = undefined;
   el("packageReview").open = false;
   el("packageFiles").replaceChildren();
   for (const id of ["changes", "handoff", "manual", "evidence", "decisions"]) el(id).open = false;
@@ -57,6 +113,9 @@ function render(data, preserve = false) {
     el("scope").value = "repository";
     el("team").value = "";
     el("baseline").value = "";
+    el("composition").value = "";
+    el("settingValue").value = "";
+    el("hookValue").value = "";
     resources.length = 0;
     el("builder").open = false;
     el("addRule").reset();
@@ -149,7 +208,7 @@ function updateReport() {
 }
 
 function packageFiles() {
-  return deploymentFiles({ report, plan, resources, team: el("team").value, cliPlan });
+  return deploymentFiles({ report, plan, resources, team: el("team").value, cliPlan, composition });
 }
 
 function showPackage() {
@@ -188,7 +247,14 @@ function offerDownload(button, source, filename) {
 function handoff(intent, labels, proposal, policyComparison, team) {
   const chat = Boolean(app.getHostCapabilities()?.message?.text);
   el("continueChat").hidden = !chat;
-  el("governance").hidden = !chat || !team;
+  el("governance").hidden = !chat || !team || Boolean(el("composition").value.trim()) || resources.length > 0;
+  const { trace, warnings, effective } = composition.preview;
+  el("clientSummary").textContent = `${el("client").value} · ${trace.length} settings reviewed. ${warnings.join(" ")}`;
+  el("trace").textContent = trace.map(row => `${row.key} · ${row.source} · ${row.coverage}`).join("\n");
+  el("effective").textContent = JSON.stringify(effective, null, 2);
+  el("simulation").open = warnings.length > 0;
+  el("hookSummary").textContent = Object.entries(composition.hooks).map(([event, hooks]) =>
+    `${event}: ${hooks.length} designed, not installed`).join(" · ");
   el("reviewTitle").textContent = `Review · ${workloads[workload].title}`;
   el("reviewScope").textContent = proposal.gaps.filter(g => g.scope === "Repository").map(g => g.purpose).join(" ");
   const policyStatus = !policyComparison ? "Existing policy not compared."
@@ -196,7 +262,8 @@ function handoff(intent, labels, proposal, policyComparison, team) {
   el("preflight").textContent = [
     `${state.hooks.length} existing hook files. Combined behavior unverified.`,
     `Administrator review only. ${policyStatus}`,
-    team ? `Pilot team: ${team} · membership not verified.` : "No team mapping requested.",
+    team ? `Pilot team: ${team} · membership not verified.` : "No primary team requested.",
+    `Additional team profiles: ${Object.keys(composition.teams).length}. Simulation warnings: ${warnings.length}.`,
   ].join("\n");
   el("packageScope").textContent = [
     plan ? "Proposed hook pair" : "No hooks requested", cliPlan ? "CLI settings" : null,
@@ -217,14 +284,18 @@ function handoff(intent, labels, proposal, policyComparison, team) {
     groups: intent.groups, additionalNames: intent.extra.length, userScan: Boolean(personal),
     declarations: counts, proposalSha256: plan?.digest ?? null, offlinePassed: plan?.checks.length ?? null,
     installation: plan ? { create: "preview", identical: "existing files match proposal", blocked: "blocked by existing files" }[plan.disposition] : "no repository changes",
-    applied: false, policyComparison, hookComparison: plan?.changes ?? [], teamMappingRequested: Boolean(team),
+    applied: false, policyComparison: policyComparison && Object.fromEntries(
+      Object.entries(policyComparison).map(([key, paths]) => [key, paths.length])),
+    hookComparison: plan?.changes ?? [], teamMappingRequested: Boolean(team || Object.keys(composition.teams).length),
     cli: cliPlan ? { scope: cliPlan.scope, disposition: cliPlan.disposition, digest: cliPlan.digest, applied: false } : null,
     offline: plan ? { ...plan.runtime, denied: plan.checks.filter(c => c.outcome === "deny").length,
       deferred: plan.checks.filter(c => c.outcome === "defer").length } : null,
     basis: "Automated offline checks; live verdicts are manual and not certification.", gaps: proposal.gaps, rollback,
+    simulation: { client: el("client").value, warnings: warnings.length, checked: trace.length, verified: false },
     managedProposal: proposal.managed,
+    managedProposalScope: "Preset only. Named rules and advanced inputs are excluded from this report.",
   };
-  el("candidate").textContent = JSON.stringify(proposal.managed, null, 2);
+  el("candidate").textContent = JSON.stringify(composition.candidate, null, 2);
   offerDownload("downloadCandidate", "candidate", "boundary-admin-proposal.json");
   offerDownload("downloadReport", "report", "boundary-evidence.json");
   el("integration").textContent = `${labels.length} declarations · ${counts.Unreviewed ?? 0} unreviewed · ${counts["External destination"] ?? 0} external. Confirm active servers and destinations separately. No allowlist inferred.`;
@@ -275,6 +346,7 @@ function selectWorkload(key) {
   el("workloads").querySelector(`input[value="${key}"]`).checked = true;
   el("next").disabled = false;
   el("rules").reset();
+  keyInfo();
   el("advanced").open = key === "custom";
   for (const id of ["sensitive", "cleanup", "audit"]) el(id).checked = defaults[id];
   for (const box of document.querySelectorAll("#groups input")) box.checked = defaults.groups.includes(box.value);
@@ -474,7 +546,21 @@ async function reviewChanges() {
     const { intent, labels, proposal } = selection();
     const { review, groups, extra } = intent;
     const team = teamSlug(el("team").value);
-    const comparison = comparePolicy(proposal.managed, el("baseline").value);
+    if (el("settingValue").value.trim() || el("hookValue").value.trim()) {
+      throw new Error("Append or clear the unfinished policy or hook value before review.");
+    }
+    const input = readDesign();
+    composition = design(proposal.managed, { ...input, fragments: [managedRules(resources), ...(input.fragments ?? [])] }, team, el("client").value);
+    if (Object.keys(input).length || resources.length) {
+      proposal.gaps.push({
+        id: "composition", scope: "Managed client", owner: "Policy reviewer", status: "unverified",
+        purpose: "Verify the composed controls on the intended clients.",
+        requires: "Approved settings, reviewed hook sources and verified membership.",
+        verify: "Compare a pilot, overlapping membership and a nonmember. Recheck the normal workflow.",
+        evidence: "Policy revision, client versions, synthetic results and outstanding exceptions.",
+      });
+    }
+    const comparison = comparePolicy(composition.candidate, el("baseline").value);
     const settings = cliSettings(resources);
     if (Object.keys(settings).length) {
       cliPlan = await call("preview_settings", { workspace: state.workspace, scope: el("scope").value, settings });
@@ -574,7 +660,7 @@ el("continueChat").onclick = () => sendToChat(
 el("preparePr").onclick = () => sendToChat(
   `Prepare a draft governance PR proposal for pilot team ${teamSlug(el("team").value)} in the enterprise .github-private repository. ` +
   "Confirm the enterprise and show the diff before editing or publishing. Merge reviewed keys into copilot/teams/boundary-pilot.json and copilot/team-mappings.json, preserve stricter policies and unrelated mappings. Do not change global policy. Candidate: " +
-  JSON.stringify(report.managedProposal)
+  JSON.stringify(teamProfile(composition.candidate))
 );
 el("consent").onchange = () => { el("apply").disabled = !el("consent").checked; };
 el("remove").onchange = () => { el("undo").disabled = !el("remove").checked; };
