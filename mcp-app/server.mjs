@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { build } from "esbuild";
 import { z } from "zod";
-import { manager, options } from "./manager.mjs";
+import { manager, options, personalInventory } from "./manager.mjs";
 
 const [flag, target, mode, ...rest] = process.argv.slice(2);
 if (flag !== "--target" || !target || (mode && mode !== "--enable-writes") || rest.length) {
@@ -13,8 +13,8 @@ if (flag !== "--target" || !target || (mode && mode !== "--enable-writes") || re
 }
 const writable = mode === "--enable-writes";
 const pilot = manager(target, writable);
-const server = new McpServer({ name: "agent-boundary-manager", version: "0.1.0" });
-const resourceUri = "ui://agent-boundary/manager.html";
+const server = new McpServer({ name: "agent-boundary-manager", version: "0.2.0" });
+const resourceUri = "ui://agent-boundary/guided.html";
 const bundle = await build({
   entryPoints: [fileURLToPath(new URL("./view.mjs", import.meta.url))],
   bundle: true, write: false, minify: true, platform: "browser", format: "iife",
@@ -48,6 +48,15 @@ function appTool(name, description, inputSchema, run, readOnly = true) {
   }));
 }
 appTool("refresh_inventory", "Refresh local configuration metadata.", {}, pilot.scan);
+registerAppTool(server, "inspect_user_declarations", {
+  description: "Read MCP declaration names and transports from the default user configurations on request.",
+  inputSchema: { consent: z.literal(true) },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  _meta: { ui: { resourceUri, visibility: ["app"] } },
+}, async () => ({
+  content: [{ type: "text", text: "User declaration scan complete." }],
+  _meta: { sources: personalInventory() },
+}));
 appTool("preview_pilot", "Preview new files and run synthetic checks.", options, pilot.preview);
 if (writable) {
   const confirmation = { id: z.string().uuid(), confirmed: z.literal(true) };

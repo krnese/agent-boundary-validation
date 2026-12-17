@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { manager } from "./manager.mjs";
+import { manager, personalInventory } from "./manager.mjs";
+import { buildPlan } from "./catalogue.mjs";
 
 const custom = { review: false, groups: ["edit"], extra: ["demo-update"] };
 const review = { review: true, groups: [], extra: [] };
@@ -30,7 +31,7 @@ async function connect(t, root, write = false) {
   const client = new Client({ name: "smoke", version: "1" });
   const args = [fileURLToPath(new URL("./server.mjs", import.meta.url)), "--target", root];
   if (write) args.push("--enable-writes");
-  await client.connect(new StdioClientTransport({ command: process.execPath, args }));
+  await client.connect(new StdioClientTransport({ command: process.execPath, args, env: { HOME: root, USERPROFILE: root } }));
   t.after(() => client.close());
   return client;
 }
@@ -39,15 +40,58 @@ test("stdio serves a self-contained app with no default write tools and no raw c
   const { root } = fixture(t);
   const client = await connect(t, root);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ["open_boundary_manager", "preview_pilot", "refresh_inventory"]);
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ["inspect_user_declarations", "open_boundary_manager", "preview_pilot", "refresh_inventory"]);
   const result = await client.callTool({ name: "open_boundary_manager", arguments: {} });
   assert.doesNotMatch(JSON.stringify(result), /private-fixture/);
   assert.equal(result._meta.inventory.sources[0].servers[0].name, "sample");
   const uri = tools.find(tool => tool.name === "open_boundary_manager")._meta.ui.resourceUri;
   const { contents } = await client.readResource({ uri });
   assert.match(contents[0].mimeType, /text\/html;profile=mcp-app/);
-  assert.match(contents[0].text, /Preview and test/);
+  assert.match(contents[0].text, /Build plan and test/);
   assert.doesNotMatch(contents[0].text, /\/\* bundle \*\/|<script src=/);
+});
+
+test("personal scan is separate, explicitly requested and returns declaration metadata only", async t => {
+  const { root } = fixture(t);
+  mkdirSync(join(root, ".copilot"));
+  writeFileSync(join(root, ".copilot/mcp-config.json"), JSON.stringify({
+    mcpServers: { "personal-example": { command: "private-command", env: { CONFIG: "private-value" } } },
+  }));
+  const client = await connect(t, root);
+  const name = "inspect_user_declarations";
+  const opened = await client.callTool({ name: "open_boundary_manager", arguments: {} });
+  assert.doesNotMatch(JSON.stringify(opened), /personal-example/);
+  assert.equal((await client.callTool({ name, arguments: {} })).isError, true);
+  const result = await client.callTool({ name, arguments: { consent: true } });
+  assert.deepEqual(result._meta.sources[0].servers, [{ name: "personal-example", transport: "stdio" }]);
+  assert.doesNotMatch(JSON.stringify(result), /private-|mcpServers/);
+  assert.doesNotMatch(JSON.stringify(result.content), /personal-example/);
+});
+
+test("VS Code user inventory reads JSONC but rejects linked parent directories", t => {
+  const { root } = fixture(t);
+  mkdirSync(join(root, ".config/Code/User"), { recursive: true });
+  writeFileSync(join(root, ".config/Code/User/mcp.json"), '{"servers":{"test":{"type":"sse"}},}');
+  assert.equal(personalInventory(root, "linux")[0].servers[0].transport, "sse");
+  symlinkSync(join(root, ".vscode"), join(root, ".copilot"), "junction");
+  assert.throws(() => personalInventory(root, "linux"), /Linked path/);
+});
+
+test("sensitive classifications add service checks, not endpoint assumptions or local writes", () => {
+  const plan = buildPlan({ review: false, groups: [], extra: [], approval: true, audit: true }, ["Sensitive source"]);
+  assert.equal(plan.repository, false);
+  assert.ok(plan.gaps.some(g => g.id === "case"));
+  assert.ok(plan.gaps.some(g => g.id === "retention"));
+  assert.ok(plan.gaps.every(g => g.status === "unverified"));
+  assert.equal(plan.managed.permissions.disableBypassPermissionsMode, "disable");
+  assert.ok(plan.managed.permissions.ask.includes("Shell(git push)"));
+  assert.equal(plan.managed.telemetry.capture.toolOutput, false);
+  assert.equal(plan.managed.telemetry.enabled, undefined);
+  assert.equal(plan.managed.allowedMcpServers, undefined);
+  const next = buildPlan({ ...review, approval: true }, []);
+  assert.equal(next.managed.permissions.ask, undefined);
+  assert.equal(next.managed.telemetry, undefined);
+  assert.ok(next.repository);
 });
 
 test("app-only writes require confirmation and a current preview; undo preserves other files", async t => {

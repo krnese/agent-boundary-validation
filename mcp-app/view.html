@@ -15,6 +15,12 @@
   button:disabled { opacity:.5; cursor:default }
   label { display:block; margin:6px 0 } input[type=text] { width:95%; box-sizing:border-box }
   pre { font-size:12px; padding:10px; overflow:auto; max-height:230px; background:color-mix(in srgb,currentColor 6%,transparent) }
+  details { margin:8px 0 } details[open] { padding-bottom:6px }
+  #gaps article { border-left:3px solid var(--accent); padding-left:12px; margin:16px 0 }
+  #gaps p { margin:4px 0 }
+  #gaps input { width:100% }
+  .note { font-size:13px; opacity:.85 }
+  fieldset { border:0; padding:0; margin:0; min-width:0 }
   p,div { overflow-wrap:anywhere } [hidden] { display:none!important }
   #status { position:sticky; bottom:0; background:var(--color-background-primary,Canvas); padding:8px 0; font-weight:600 }
   #status.error { color:light-dark(#ab2424,#ffa89e) }
@@ -23,27 +29,41 @@
 <small id="mode">Connecting to local server…</small>
 <p id="root"></p>
 <section>
-  <h2>01 &nbsp; Inspect the checkout</h2>
+  <h2>01 &nbsp; Discover and classify</h2>
+  <button id="personal">Include user MCP declarations</button>
+  <p class="note" id="privacy">Optional: read names and transports from your default Copilot and VS Code user files. The host receives metadata. No server is contacted.</p>
   <div id="sources"></div>
   <p id="hooks"></p>
   <details><summary>Managed settings · presence only</summary><div id="managed"></div></details>
-  <p>Local declarations only. User and plugin servers, server policy and effective enforcement are not verified.</p>
+  <p class="note">Declarations are not active connections. Plugins, server policy and effective enforcement remain unverified.</p>
 </section>
 <section>
-  <h2>02 &nbsp; Choose additional restrictions</h2>
+  <h2>02 &nbsp; Describe the workflow</h2>
   <p>No existing hook, MCP entry or managed setting will be edited. No tools are granted permission.</p>
   <form id="rules">
+    <fieldset>
+      <legend>What needs protection?</legend>
+      <label><input id="sensitive" type="checkbox"> Sensitive case data · include access, filtering and cleanup checks</label>
+      <label><input id="cleanup" type="checkbox"> Temporary data must expire at case closure</label>
+      <label><input id="audit" type="checkbox"> Metadata-only audit required</label>
+    </fieldset>
     <label>Profile
       <select id="profile">
-        <option value="custom">Selected tool denials</option>
+        <option value="custom">Guided restrictions</option>
         <option value="review">Review only · disposable workspace</option>
       </select>
     </label>
     <div id="custom">
-      <div class="row">
-        <label><input type="checkbox" value="shell"> Shell</label>
-        <label><input type="checkbox" value="edit"> File edits</label>
-        <label><input type="checkbox" value="web"> Web tools</label>
+      <label>Terminal
+        <select id="terminal">
+          <option value="inherit">Keep current rules</option>
+          <option value="approval">Request managed approval for Git pushes</option>
+          <option value="deny">Deny named shell tools</option>
+        </select>
+      </label>
+      <div class="row" id="groups">
+        <label><input type="checkbox" value="edit"> Deny file edit tools</label>
+        <label><input type="checkbox" value="web"> Deny web tools</label>
       </div>
       <label>Additional exact tool names, comma separated
         <input type="text" id="extra" placeholder="example-write, demo-upload">
@@ -51,22 +71,38 @@
       <p>Matches listed tool names only, not equivalent actions. Verify names with your client.</p>
     </div>
     <p id="warning" hidden>Blocks builds, edits, delegation and MCP calls, including this app when the hook applies. Use a separate review checkout.</p>
-    <button class="primary" id="preview">Preview and test</button>
+    <button class="primary" id="preview">Build plan and test</button>
   </form>
   <p id="collision"></p>
 </section>
 <section id="results" hidden>
-  <h2>03 &nbsp; Review additions</h2>
+  <h2>03 &nbsp; Review the repository proposal</h2>
   <p id="summary"></p>
   <div id="diff"></div>
-  <details><summary>Offline decisions</summary><pre id="checks"></pre></details>
-  <p>Defer means normal permissions still apply. Live Copilot execution is unverified.</p>
+  <details id="decisions"><summary>Offline decisions</summary><pre id="checks"></pre>
+  <p>Defer means normal permissions still apply. Live Copilot execution is unverified.</p></details>
   <div id="confirm">
     <label><input type="checkbox" id="consent"> I reviewed both files and approve adding them to this checkout.</label>
     <button class="primary" id="apply" disabled>Apply two files</button>
   </div>
 </section>
-<details id="evidence" hidden><summary>Last offline report · select to copy</summary><pre id="report"></pre></details>
+<section id="handoff" hidden>
+  <h2>04 &nbsp; Hand off managed settings</h2>
+  <p>Proposal only. Ask the administrator to merge supported keys into a pilot team policy, preserving existing restrictions. Do not replace enterprise defaults. Mandatory sandboxing can block unsupported clients.</p>
+  <details><summary>Candidate JSON · select to copy</summary><pre id="candidate"></pre>
+    <button id="downloadCandidate" hidden>Download admin proposal</button>
+  </details>
+  <p id="integration"></p>
+  <h2>05 &nbsp; Verify and report</h2>
+  <p>Record observed results only. Enter a non-sensitive evidence ID before marking a check verified. Offline checks do not verify live enforcement. Changing inputs or refreshing clears results.</p>
+  <div id="gaps"></div>
+  <p id="rollbackText"></p>
+  <details id="evidence"><summary>Evidence and gaps · select to copy</summary>
+    <p>Includes manual verdicts, counts and evidence references. Use non-sensitive ticket IDs only.</p>
+    <pre id="report"></pre>
+    <button id="downloadReport" hidden>Download evidence report</button>
+  </details>
+</section>
 <section id="rollback" hidden>
   <label><input type="checkbox" id="remove"> Remove only this session’s unchanged additions.</label>
   <button id="undo" disabled>Undo installation</button>

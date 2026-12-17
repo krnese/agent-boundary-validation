@@ -30,10 +30,13 @@ function inspect(directory, name) {
   return info.isDirectory() ? "directory" : info.isFile() ? "file" : "other";
 }
 
-function inventory(root) {
+function inventory(root, files, scope) {
   const sources = [];
-  for (const [file, key] of [[".mcp.json", "mcpServers"], [".vscode/mcp.json", "servers"]]) {
-    if (file.includes("/") && inspect(root, ".vscode") === "absent") continue;
+  for (const [file, key] of files) {
+    const parts = file.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      if (inspect(root, parts.slice(0, i).join("/")) === "absent") break;
+    }
     if (inspect(root, file) === "absent") continue;
     const path = join(root, file);
     if (!stat(path).isFile() || stat(path).size > 1024 * 1024) {
@@ -44,11 +47,23 @@ function inventory(root) {
     if (errors.length || !entries || typeof entries !== "object" || Array.isArray(entries)) {
       throw new Error(`${file}: invalid JSONC or missing ${key} map. Review manually.`);
     }
-    sources.push({ file, servers: Object.entries(entries).map(([name, spec]) => ({
-      name, transport: ["http", "sse", "stdio"].includes(spec?.type) ? spec.type : "unspecified",
+    sources.push({ file, scope, servers: Object.entries(entries).map(([name, spec]) => ({
+      name, transport: ["http", "sse", "stdio"].includes(spec?.type) ? spec.type :
+        !spec?.type && typeof spec?.command === "string" ? "stdio" : "unspecified",
     })) });
   }
   return sources;
+}
+
+export function personalInventory(home = homedir(), platform = process.platform) {
+  const code = {
+    darwin: "Library/Application Support/Code/User/mcp.json",
+    win32: "AppData/Roaming/Code/User/mcp.json",
+    linux: ".config/Code/User/mcp.json",
+  }[platform];
+  const files = [[".copilot/mcp-config.json", "mcpServers"]];
+  if (code) files.push([code, "servers"]);
+  return inventory(home, files, "user");
 }
 
 function managedFiles() {
@@ -123,7 +138,8 @@ export function manager(target, writable) {
   function scan() {
     const hooks = checkPath() ? readdirSync(dir).filter(f => f.endsWith(".json")).sort() : [];
     return {
-      root, writable, hooks, sources: inventory(root), managed: managedFiles(),
+      root, writable, hooks, sources: inventory(root, [[".mcp.json", "mcpServers"], [".vscode/mcp.json", "servers"]], "project"),
+      managed: managedFiles(),
       occupied: names.some(name => stat(join(dir, name))),
       undo: installed?.id,
     };
@@ -164,6 +180,9 @@ export function manager(target, writable) {
     } catch (error) {
       if (created.length) remove(plan.files, created);
       throw error;
+    }
+    if (names.some(name => readFileSync(join(dir, name), "utf8") !== plan.files[name])) {
+      throw new Error("Installed files differ from the preview. Review both files manually.");
     }
     installed = { files: plan.files, id: randomUUID() };
     return scan();

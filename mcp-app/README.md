@@ -1,7 +1,7 @@
 # Boundary Manager for GitHub Copilot
 
-Inspect a local Git checkout, choose extra tool restrictions, review both proposed
-files and run synthetic checks before applying anything. No MCP endpoint names
+Inspect a local Git checkout, describe the work, and generate a repository
+proposal, an administrator handoff and an evidence checklist. No MCP endpoint names
 are required. **The default server has no write tools.** Start with a disposable
 clone, not a checkout containing sensitive data.
 
@@ -56,24 +56,34 @@ executable and paths before trusting it. In Copilot Chat ask:
 If you see only an inventory count, the host may not support inline MCP Apps.
 Use a supported host; the text response is not an enforcement test.
 
+Already installed? Update the app checkout, rerun the install and test commands
+and **restart the server**. Reopen the app to load the new view. The guided
+version starts with **Discover and classify**. No change to `args` is needed.
+
 ## 3. Inspect, configure and validate
 
 1. **Inspect.** Check the displayed target. The app reads `.mcp.json` and
    `.vscode/mcp.json` (JSON or JSONC, up to 1 MiB each). It displays declared
    names and recognized transports, not URLs, headers, arguments or environment
-   values. It never starts discovered servers. Classifications are temporary
-   notes, not permissions. Refresh discards them. Check the client's own list
-   separately for user, plugin or centrally supplied servers.
-2. **Choose a profile.** For a development checkout, start with a selected
-   denial, for example Web tools. Add exact tool names only after confirming
+   values. It never starts discovered servers. **Include user MCP declarations**
+   optionally reads `~/.copilot/mcp-config.json` and the default VS Code user
+   `mcp.json` on the server machine. It does not search other profiles, custom
+   home directories, plugins or centrally supplied servers. Check the client's
+   active tool list separately. Duplicate names can refer to different declarations.
+   Classifications are temporary notes, not permissions. Marking a sensitive
+   source adds application and cleanup checks; it never grants access.
+2. **Describe the work.** Select sensitive data, cleanup and audit requirements.
+   For a development checkout, start with a selected denial, for example
+   **Deny web tools**. Add exact tool names only after confirming
    them with the owner. Review-only is for disposable review workspaces: it
    denies everything except the listed read/search tools, including builds,
    edits and MCP calls. This can prevent reopening the app from that workspace.
-3. **Preview and test.** Review the generated `preToolUse` JSON, script and
+3. **Build plan and test.** Review the generated `preToolUse` JSON, script and
    decisions. The server runs its own bundled hook against synthetic tool names,
    never scripts from the target checkout. `defer` means the hook made no
-   approval decision. Copy the offline report if needed. The digest identifies
-   the proposed files, not the effective policy. No target files have changed.
+   approval decision. The digest identifies the proposed files, not the effective
+   policy. No target files have changed. Without local denials, or if either
+   destination exists, the app creates a handoff only: no hook tests or writes.
 4. **Apply only if approved.** Append `"--enable-writes"` as the last item of
    `args` in your personal server configuration and restart the server. Reopen,
    preview again, confirm the target and both additions, tick the confirmation
@@ -89,7 +99,33 @@ Avoid concurrent edits while applying. Check `git status --short --untracked-fil
 and inspect both new files before sharing them. A repository hook can affect
 other supported clients and users if you commit it.
 
-## 4. Prove the behavior and undo
+## 4. Hand off and verify
+
+The [control catalogue](catalogue.mjs) supplies owners, dependencies, checks
+and required evidence. Use **Download** when offered by your host, otherwise
+expand each section and copy its JSON. Review both outputs before sharing.
+
+| Output | Who uses it | Next action |
+|---|---|---|
+| `boundary-admin-proposal.json` | Copilot admin and endpoint owner | Compare candidate settings with existing policy. Merge only reviewed, compatible keys into a test team's policy, never replace defaults. |
+| `boundary-evidence.json` | Engineer and control owners | Review open work, test each control and record a non-sensitive evidence ID for each verified result. |
+
+For example, select sensitive data, metadata-only audit and approval for Git
+pushes. The plan includes service authorization, case cleanup, integration
+review and sandbox checks. The admin proposal adds matching push approval and
+content capture restrictions. It does **not** enable telemetry, select a
+collector, infer an MCP allowlist or restrict every terminal operation.
+Check [team settings support](https://docs.github.com/en/copilot/how-tos/administer-copilot/manage-for-enterprise/use-managed-settings/scope-and-test-settings-for-teams)
+and minimum client versions first. Compare pilot and nonmember behavior outside
+the review checkout. Unsupported or untested paths remain unverified.
+
+All live verdicts start **unverified**. They are manual attestations, not proof
+from the app. The report includes counts, policy fragments, test totals, manual
+verdicts and references, not server names, paths or exact custom tool names.
+Do not enter sensitive values as references. Export before changing inputs,
+refreshing, restarting or undoing: the app does not persist review notes.
+
+## 5. Prove the behavior and undo
 
 In a fresh, trusted Copilot CLI session in the target checkout, use synthetic
 data. For review-only, request a summary of a known text file, then an edit to
