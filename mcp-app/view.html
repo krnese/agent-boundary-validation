@@ -41,6 +41,9 @@
   input[type=checkbox], input[type=radio] { accent-color:var(--accent) }
   #status:empty { display:none }
   #summary { color:var(--accent); font-weight:600 }
+  #builder { border:1px solid var(--line); padding:10px; border-radius:8px }
+  #ruleList article { margin:10px 0; padding-top:8px; border-top:1px solid var(--line); overflow-wrap:anywhere }
+  #ruleList button { margin-left:8px }
 </style>
 <header><h1>Boundary Manager</h1><small id="mode">Connecting…</small></header>
 <p id="root"></p>
@@ -64,6 +67,33 @@
 <section id="recommend" hidden>
   <h2 id="title"></h2>
   <p>Existing hooks and managed settings stay in place. These are proposed additions, not verified protections.</p>
+  <details id="builder">
+    <summary>Resource and rule builder · <span id="ruleCount">0</span> added</summary>
+    <p class="note">Use non-sensitive names only. Never enter secrets or command arguments containing data. No requests or commands are executed.</p>
+    <form id="addRule">
+      <label>Resource <select id="kind"></select></label>
+      <label id="pickerLabel" hidden>Choose a declaration or common name
+        <select id="picker"></select>
+      </label>
+      <div id="paths" hidden>
+        <button type="button" id="browse">Browse checkout</button>
+        <span class="note">Shares names in the selected folder with this host, not contents.</span>
+        <div id="folder"></div>
+      </div>
+      <label>Name or target <input type="text" id="target" required maxlength="256" autocomplete="off"></label>
+      <div class="row">
+        <label>Action <select id="action"></select></label>
+        <label>Decision <select id="decision">
+          <option value="deny">Deny</option>
+          <option value="approval">Require approval</option>
+          <option value="conditional">Allow only if authorized</option>
+        </select></label>
+        <button>Add rule</button>
+      </div>
+      <p class="note">Only exact tool denials generate hook rules. Verify the runtime name; it may differ from a declaration. Other decisions are requests, never grants.</p>
+    </form>
+    <div id="ruleList"></div>
+  </details>
   <div id="recommendations"></div>
   <form id="rules">
     <details id="advanced">
@@ -107,6 +137,12 @@
   <h2>Validation results</h2>
   <p id="summary"></p>
   <p id="live"></p>
+  <details id="resourceHandoff" hidden>
+    <summary>Resource rules · separate handoff with target names</summary>
+    <p>Not a policy file. All requests remain unverified. Review names before sharing; these are omitted from the evidence report.</p>
+    <pre id="resourceJson"></pre>
+    <button id="downloadResources" hidden>Download named rules</button>
+  </details>
   <details id="changes"><summary>View changes · two new hook files</summary><div id="diff"></div></details>
   <details id="decisions"><summary>Offline decisions</summary><pre id="checks"></pre>
   <p>Defer means normal permissions still apply. Live Copilot execution is unverified.</p></details>

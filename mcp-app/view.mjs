@@ -1,12 +1,14 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import { buildPlan, defaultsFor, workloads } from "./catalogue.mjs";
+import { kinds, resourceRule, withResources } from "./resources.mjs";
 
-const app = new App({ name: "Boundary Manager", version: "0.3.0" });
+const app = new App({ name: "Boundary Manager", version: "0.4.0" });
 const el = id => document.getElementById(id);
 let state, plan;
 let personal;
 let report;
 let workload;
+const resources = [];
 
 function step(name) {
   const steps = ["discover", "recommend", "results"];
@@ -44,6 +46,11 @@ function render(data, preserve = false) {
     el("workspace").value = String(data.workspace);
     el("chooseRoot").hidden = data.roots.length < 2;
     personal = undefined;
+    resources.length = 0;
+    el("builder").open = false;
+    el("addRule").reset();
+    resetTarget();
+    renderRules();
     el("personal").hidden = false;
     el("privacy").hidden = false;
     el("inventory").open = false;
@@ -119,7 +126,8 @@ function updateReport() {
   const open = report.gaps.filter(gap => gap.status !== "verified").length;
   el("report").textContent = JSON.stringify({ ...report, outstanding: open }, null, 2);
   el("evidence").querySelector("summary").textContent = `Evidence and gaps · ${open} outstanding · select to copy`;
-  el("live").textContent = `${open} of ${report.gaps.length} live checks outstanding. Offline tests do not prove enforcement.`;
+  el("live").textContent = `${open} of ${report.gaps.length} live checks outstanding. Offline tests do not prove enforcement.` +
+    (resources.length ? ` Separately, ${resources.length} named requests remain unverified.` : "");
   const pending = report.gaps.filter(gap => gap.scope === "Managed client" && gap.status !== "verified");
   el("adminGaps").textContent = pending.length
     ? pending.map(gap => `${gap.owner}: ${gap.purpose}`).join(" ")
@@ -142,11 +150,16 @@ function offerDownload(button, source, filename) {
 }
 
 function handoff(intent, labels, proposal) {
+  el("resourceHandoff").hidden = !resources.length;
+  el("resourceHandoff").open = false;
+  el("resourceJson").textContent = JSON.stringify(resources, null, 2);
+  offerDownload("downloadResources", "resourceJson", "boundary-resource-requests.json");
   const counts = {};
   for (const label of labels) counts[label] = (counts[label] ?? 0) + 1;
   const rollback = "Undo only unchanged additions in this session. After restart, review both pilot files before removing them. Admins should revert only their approved policy change and verify affected users.";
   report = {
     time: new Date().toISOString(), workload, profile: intent.review ? "review" : "guided",
+    resourceRequests: resources.map(({ target, ...request }) => request),
     groups: intent.groups, additionalNames: intent.extra.length, userScan: Boolean(personal),
     declarations: counts, proposalSha256: plan?.digest ?? null, offlinePassed: plan?.checks.length ?? null,
     installation: plan ? "preview" : state.occupied ? "existing files not tested" : "no repository changes",
@@ -228,22 +241,124 @@ for (const [key, { title, note }] of Object.entries(workloads)) {
   el("workloads").append(label);
 }
 
+for (const [key, [label]] of Object.entries(kinds)) el("kind").add(new Option(label, key));
+
+function resetTarget() {
+  const kind = el("kind").value;
+  const [, example, actions] = kinds[kind];
+  el("target").value = "";
+  el("target").placeholder = example;
+  el("action").replaceChildren(...actions.map(action => new Option(action, action)));
+  el("paths").hidden = !["file", "directory"].includes(kind);
+  el("folder").replaceChildren();
+  const choices = [new Option("Enter manually", "")];
+  if (kind === "command") choices.push(new Option("git push"));
+  if (kind === "tool") {
+    for (const name of ["edit", "bash", "powershell", "web_fetch", "web_search"]) choices.push(new Option(name));
+  }
+  for (const source of [...state.sources, ...(personal ?? [])]) {
+    for (const server of source.servers) {
+      if (kind === "server") choices.push(new Option(`${server.name} · ${source.file}`, server.name));
+      if (kind === "tool") {
+        for (const tool of server.tools ?? []) choices.push(new Option(`${tool} · ${server.name}`, tool));
+      }
+    }
+  }
+  el("pickerLabel").hidden = choices.length === 1;
+  el("picker").replaceChildren(...choices);
+}
+el("kind").onchange = resetTarget;
+el("picker").onchange = () => { el("target").value = el("picker").value; };
+el("target").oninput = () => { el("picker").value = ""; };
+
+function browse(folder) {
+  run(async () => {
+    const result = await app.callServerTool({ name: "browse_checkout", arguments: { workspace: state.workspace, folder, consent: true } });
+    if (result.isError || !result._meta?.entries) throw new Error(result.content?.[0]?.text || "Cannot list folder.");
+    const folders = el("kind").value === "directory";
+    const list = document.createElement("select");
+    list.setAttribute("aria-label", "Checkout entries");
+    list.add(new Option(folder || "Checkout root", ""));
+    if (folder) list.add(new Option("↑ Parent", ".."));
+    for (const item of result._meta.entries) {
+      if (folders && !item.directory) continue;
+      const path = folder ? `${folder}/${item.name}` : item.name;
+      if (item.directory) list.add(new Option(`Open ${item.name}/`, `/${path}`));
+      if (folders || !item.directory) list.add(new Option(`Select ${item.name}`, path));
+    }
+    list.onchange = () => {
+      if (list.value === "..") browse(folder.split("/").slice(0, -1).join("/"));
+      else if (list.value.startsWith("/")) browse(list.value.slice(1));
+      else el("target").value = list.value;
+    };
+    el("folder").replaceChildren(list);
+    status(result._meta.truncated ? "First 500 entries shown. Enter other paths manually." : "");
+  });
+}
+el("browse").onclick = () => browse("");
+
+function renderRules() {
+  el("ruleCount").textContent = resources.length;
+  el("ruleList").replaceChildren();
+  resources.forEach((rule, i) => {
+    const row = document.createElement("article");
+    row.textContent = `${rule.decision} · ${rule.action} · ${rule.kind}: ${rule.target}`;
+    const remove = document.createElement("button");
+    remove.textContent = "Remove";
+    remove.onclick = () => {
+      resources.splice(i, 1);
+      renderRules();
+      clearPlan();
+      recommend();
+    };
+    const route = document.createElement("p");
+    route.textContent = `${rule.route} · unverified`;
+    row.append(remove, route);
+    el("ruleList").append(row);
+  });
+}
+el("addRule").onsubmit = event => {
+  event.preventDefault();
+  try {
+    const rule = resourceRule(...["kind", "target", "action", "decision"].map(id => el(id).value));
+    if (resources.some(r => r.kind === rule.kind && r.target === rule.target && r.action === rule.action)) {
+      throw new Error("Remove the existing rule for this resource and action before replacing it.");
+    }
+    resources.push(rule);
+    resetTarget();
+    clearPlan();
+    renderRules();
+    recommend();
+  } catch (error) {
+    status(error.message, true);
+  }
+};
+
 function selection() {
   const review = el("profile").value === "review";
   const groups = review ? [] : [...document.querySelectorAll("#groups input:checked")].map(input => input.value);
   if (!review && el("terminal").value === "deny") groups.push("shell");
   const extra = review ? [] : el("extra").value.split(",").map(s => s.trim()).filter(Boolean);
-  const intent = { review, groups, extra, approval: el("terminal").value === "approval",
-    sensitive: el("sensitive").checked, cleanup: el("cleanup").checked, audit: el("audit").checked };
+  const intent = withResources({ review, groups, extra, approval: el("terminal").value === "approval",
+    sensitive: el("sensitive").checked, cleanup: el("cleanup").checked, audit: el("audit").checked }, resources);
   const labels = [...document.querySelectorAll("#sources select")].map(s => s.value);
   return { intent, labels, proposal: buildPlan(intent, labels) };
 }
 
 function recommend() {
-  const { intent, proposal } = selection();
-  el("custom").hidden = intent.review;
-  el("warning").hidden = !intent.review;
+  el("custom").hidden = el("profile").value === "review";
+  el("warning").hidden = !el("custom").hidden;
   el("recommendations").replaceChildren();
+  let proposal;
+  try {
+    ({ proposal } = selection());
+  } catch (error) {
+    el("preview").disabled = true;
+    status(error.message, true);
+    return;
+  }
+  status("");
+  el("preview").disabled = false;
   const sections = [
     ["Local hook", gap => gap.scope === "Repository"],
     ["Administrator", gap => gap.scope === "Managed client"],
@@ -266,8 +381,8 @@ function recommend() {
 }
 
 el("next").onclick = el("revise").onclick = () => {
-  recommend();
   step("recommend");
+  recommend();
 };
 el("back").onclick = () => step("discover");
 for (const [button, id] of [["admin", "handoff"], ["export", "evidence"]]) {
@@ -280,6 +395,7 @@ el("personal").onclick = () => run(async () => {
   personal = await call("inspect_user_declarations", { consent: true }, true);
   clearPlan();
   appendSources(personal, "user");
+  resetTarget();
   el("personal").hidden = true;
   el("privacy").hidden = true;
   el("inventory").open = true;
@@ -289,7 +405,6 @@ el("personal").onclick = () => run(async () => {
 el("sources").onchange = el("rules").oninput = () => {
   clearPlan();
   recommend();
-  status("");
 };
 el("rules").onsubmit = event => {
   event.preventDefault();

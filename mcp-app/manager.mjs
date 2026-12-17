@@ -48,6 +48,8 @@ function inventory(root, files, scope) {
       throw new Error(`${file}: invalid JSONC or missing ${key} map. Review manually.`);
     }
     sources.push({ file, scope, servers: Object.entries(entries).map(([name, spec]) => ({
+      ...(Array.isArray(spec?.tools) ? { tools: spec.tools.filter(tool =>
+        typeof tool === "string" && /^[a-zA-Z0-9_.:-]{1,100}$/.test(tool)) } : {}),
       name, transport: ["http", "sse", "stdio"].includes(spec?.type) ? spec.type :
         !spec?.type && typeof spec?.command === "string" ? "stdio" : "unspecified",
     })) });
@@ -194,5 +196,21 @@ export function manager(target, writable) {
     installed = undefined;
     return scan();
   }
-  return { scan, preview, apply, undo };
+  function browse(folder) {
+    if (realpathSync(root) !== root) throw new Error("Repository path changed.");
+    let current = root;
+    for (const part of folder ? folder.split("/") : []) {
+      if (!part || /[\\:\x00-\x1f]/.test(part) || /[. ]$/.test(part) ||
+          part.toLowerCase() === ".git" || inspect(current, part) !== "directory") {
+        throw new Error("Choose a regular checkout directory.");
+      }
+      current = join(current, part);
+      if (realpathSync(current) !== current) throw new Error("Choose a canonical checkout directory.");
+    }
+    const entries = readdirSync(current, { withFileTypes: true })
+      .filter(item => item.name.toLowerCase() !== ".git" && (item.isDirectory() || item.isFile()))
+      .map(item => ({ name: item.name, directory: item.isDirectory() }));
+    return { entries: entries.slice(0, 500), truncated: entries.length > 500 };
+  }
+  return { scan, preview, apply, undo, browse };
 }

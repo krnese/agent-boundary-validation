@@ -15,8 +15,8 @@ const workspace = z.number().int().min(0).max(roots.length - 1).default(0);
 function inventory(index) {
   return { ...pilots[index].scan(), roots, workspace: index };
 }
-const server = new McpServer({ name: "agent-boundary-manager", version: "0.3.0" });
-const resourceUri = "ui://agent-boundary/wizard.html";
+const server = new McpServer({ name: "agent-boundary-manager", version: "0.4.0" });
+const resourceUri = "ui://agent-boundary/resources.html";
 const bundle = await build({
   entryPoints: [fileURLToPath(new URL("./view.mjs", import.meta.url))],
   bundle: true, write: false, minify: true, platform: "browser", format: "iife",
@@ -51,6 +51,15 @@ function appTool(name, description, inputSchema, run, readOnly = true) {
   }));
 }
 appTool("refresh_inventory", "Refresh a configured checkout.", { workspace }, input => inventory(input.workspace));
+registerAppTool(server, "browse_checkout", {
+  description: "Show one folder's file and directory names in the checkout picker.",
+  inputSchema: { workspace, folder: z.string().max(1024), consent: z.literal(true) },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  _meta: { ui: { resourceUri, visibility: ["app"] } },
+}, async ({ workspace, folder }) => ({
+  content: [{ type: "text", text: "Checkout picker refreshed." }],
+  _meta: pilots[workspace].browse(folder),
+}));
 registerAppTool(server, "inspect_user_declarations", {
   description: "Read MCP declaration names and transports from the default user configurations on request.",
   inputSchema: { consent: z.literal(true) },

@@ -26,7 +26,8 @@ for your active runtime. Ask Copilot:
 > Open Boundary Manager for customer support and diagnostics.
 
 1. **Discover:** confirm the checkout and workload. User-level discovery is optional.
-2. **Recommend:** review the local, administrator and application-owner actions.
+2. **Recommend:** open **Resource and rule builder** to name specific targets.
+   Review the local, administrator and application-owner actions.
    Adjust only what you need under **Customize recommendations**.
 3. **Validate:** run the synthetic checks and inspect **View changes**. Share
    the administrator proposal and evidence report separately. For an approved
@@ -95,6 +96,34 @@ Every plan includes sandbox and integration review. These recommendations do
 not infer existing enforcement. Merely selecting a preset never writes files.
 Copilot can suggest a preset with the `workload` argument to `open_boundary_manager`
 (`support`, `development`, `infrastructure`, `custom`); you can change it in the app.
+
+## Name resources in step 2
+
+Choose a resource, pick or type the target, select an action and decision,
+then **Add rule**. Remove a row to replace it. Refreshing or switching checkouts
+clears the list. Changing workloads retains explicit rules in the same checkout.
+
+| Example request | What happens |
+|---|---|
+| MCP server `case-management` / read / allow only if authorized | Service authorization request, not a grant or server allowlist |
+| Tool `demo.send` / execute / deny | Exact hook denial across all matching tool names, not a server-specific restriction |
+| Tool `demo.send` / execute / require approval | Unsupported locally; administrator review |
+| File `**/*.env` / read / deny | Pattern recorded for review; no local path enforcement |
+| Directory `reports` / write / require approval | Recursive request `reports/**`; no local path enforcement |
+| Endpoint `https://example.org` / connect / deny | Network policy request; origins only, no credentials, path or query |
+| Command `git push` / execute / require approval | Managed settings candidate for Git pushes including arguments; conflicts with shell denial |
+
+Other command requests are review-only. No command runs and no endpoint is
+contacted. A request never overrides an existing denial. The picker offers
+declared servers, simple literal names from `tools` arrays and common tool names.
+These are not live tool discovery. Verify the exact client hook name; a server
+prefix may differ. **Browse checkout** shares up to 500 entry names per folder
+with the host, excluding links and `.git`. It does not read file contents.
+
+In step 3, expand **Resource rules** to copy or download the separate named
+handoff. This is not managed settings JSON. Use only non-sensitive identifiers.
+The evidence report omits targets and keeps request status separate from
+manual checks. Exact denied tool names are visible in generated hook files.
 
 ## How validation works
 

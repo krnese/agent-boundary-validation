@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { manager, personalInventory } from "./manager.mjs";
 import { buildPlan, defaultsFor } from "./catalogue.mjs";
+import { resourceRule, withResources } from "./resources.mjs";
 
 const custom = { review: false, groups: ["edit"], extra: ["demo-update"] };
 const review = { review: true, groups: [], extra: [] };
@@ -42,7 +43,7 @@ test("stdio serves a self-contained app with no default write tools and no raw c
   const { root } = fixture(t);
   const client = await connect(t, root);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ["inspect_user_declarations", "open_boundary_manager", "preview_pilot", "refresh_inventory"]);
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ["browse_checkout", "inspect_user_declarations", "open_boundary_manager", "preview_pilot", "refresh_inventory"]);
   const result = await client.callTool({ name: "open_boundary_manager", arguments: {} });
   assert.doesNotMatch(JSON.stringify(result), /private-fixture/);
   assert.equal(result._meta.inventory.sources[0].servers[0].name, "sample");
@@ -51,6 +52,57 @@ test("stdio serves a self-contained app with no default write tools and no raw c
   assert.match(contents[0].mimeType, /text\/html;profile=mcp-app/);
   assert.match(contents[0].text, /Validate proposal/);
   assert.doesNotMatch(contents[0].text, /\/\* bundle \*\/|<script src=/);
+});
+
+test("checkout picker requires consent, excludes links and git, and lists names only", async t => {
+  const { root } = fixture(t);
+  symlinkSync(join(root, ".vscode"), join(root, "linked"), "junction");
+  writeFileSync(join(root, ".mcp.json"), JSON.stringify({ mcpServers: {
+    demo: { tools: ["*", "demo.read", { key: "private-fixture" }], command: "private-fixture" },
+  } }));
+  const client = await connect(t, root);
+  const opened = await client.callTool({ name: "open_boundary_manager", arguments: {} });
+  assert.deepEqual(opened._meta.inventory.sources[0].servers[0].tools, ["demo.read"]);
+  assert.doesNotMatch(JSON.stringify(opened), /private-fixture/);
+  const browse = (folder, consent = true) => client.callTool({ name: "browse_checkout", arguments: { folder, consent } });
+  assert.ok((await browse("", false)).isError);
+  const result = await browse("");
+  assert.ok(result._meta.entries.some(e => e.name === ".vscode" && e.directory));
+  assert.doesNotMatch(JSON.stringify(result._meta.entries.map(e => e.name)), /"(\.git|linked)"/);
+  const nested = await browse(".vscode");
+  assert.deepEqual(nested._meta.entries, [{ name: "mcp.json", directory: false }]);
+  assert.doesNotMatch(JSON.stringify(nested.content), /mcp\.json/);
+  assert.doesNotMatch(JSON.stringify(nested), /private-fixture/);
+  for (const invalid of ["../", ".git", "linked", ".vscode/..", "/tmp", "C:\\temp"]) {
+    assert.ok((await browse(invalid)).isError);
+  }
+});
+
+test("only exact denials reach the hook; other requests never grant or silently change access", t => {
+  const { root } = fixture(t);
+  const rules = [
+    resourceRule("server", "demo", "read", "conditional"),
+    resourceRule("directory", "records/", "access", "deny"),
+    resourceRule("file", "**/*.env", "read", "deny"),
+    resourceRule("endpoint", "https://example.org", "connect", "approval"),
+    resourceRule("command", "git push", "execute", "approval"),
+    resourceRule("tool", "demo.send", "execute", "approval"),
+  ];
+  assert.equal(rules[1].target, "records/**");
+  assert.ok(rules.every(r => r.status === "unverified"));
+  assert.throws(() => withResources(review, rules), /conflicts/);
+  const base = defaultsFor("custom");
+  const proposal = buildPlan(withResources(base, rules), []);
+  assert.ok(proposal.managed.permissions.ask.includes("Shell(git push)"));
+  assert.equal(proposal.repository, false);
+  rules.push(resourceRule("tool", "demo.write", "execute", "deny"));
+  const { groups, extra } = withResources(base, rules);
+  const preview = manager(root, false).preview({ groups, extra, review: false });
+  assert.ok(preview.checks.some(c => c.tool === "demo.write" && c.outcome === "deny"));
+  assert.doesNotMatch(JSON.stringify(preview.files), /demo\.send|records|example\.org/);
+  assert.throws(() => resourceRule("file", "../private", "read", "deny"), /relative/);
+  assert.throws(() => resourceRule("tool", "*", "execute", "deny"), /exact/);
+  assert.throws(() => resourceRule("endpoint", "https://example.org/?id=1", "connect", "deny"), /origin/);
 });
 
 test("installer encodes only selected roots and leaves writes off by default", t => {
