@@ -1,11 +1,12 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import { buildPlan, defaultsFor, workloads } from "./catalogue.mjs";
-import { kinds, resourceRule, withResources } from "./resources.mjs";
+import { cliSettings, kinds, resourceRule, withResources } from "./resources.mjs";
 import { archive, comparePolicy, deploymentFiles, teamSlug } from "./deployment.mjs";
 
-const app = new App({ name: "Boundary Manager", version: "0.6.0" });
+const app = new App({ name: "Boundary Manager", version: "0.7.0" });
 const el = id => document.getElementById(id);
 let state, plan;
+let cliPlan;
 let personal;
 let report;
 let workload;
@@ -30,6 +31,10 @@ function status(message, error = false) {
 
 function clearPlan() {
   plan = undefined;
+  cliPlan = undefined;
+  el("optionalPackage").open = false;
+  el("cliConsent").checked = false;
+  el("applySettings").disabled = true;
   report = undefined;
   el("packageReview").open = false;
   el("packageFiles").replaceChildren();
@@ -49,6 +54,7 @@ function render(data, preserve = false) {
     el("workspace").value = String(data.workspace);
     el("chooseRoot").hidden = data.roots.length < 2;
     personal = undefined;
+    el("scope").value = "repository";
     el("team").value = "";
     el("baseline").value = "";
     resources.length = 0;
@@ -71,6 +77,7 @@ function render(data, preserve = false) {
   }));
   el("collision").textContent = data.occupied ? "Existing pilot path. Compare the two files without overwriting them." : "";
   el("rollback").hidden = !data.undo;
+  renderSettingsUndo();
   el("remove").checked = false;
   el("undo").disabled = true;
   updateCounts();
@@ -142,7 +149,7 @@ function updateReport() {
 }
 
 function packageFiles() {
-  return deploymentFiles({ report, plan, resources, team: el("team").value });
+  return deploymentFiles({ report, plan, resources, team: el("team").value, cliPlan });
 }
 
 function showPackage() {
@@ -179,6 +186,11 @@ function offerDownload(button, source, filename) {
 }
 
 function handoff(intent, labels, proposal, policyComparison, team) {
+  const chat = Boolean(app.getHostCapabilities()?.message?.text);
+  el("continueChat").hidden = !chat;
+  el("governance").hidden = !chat || !team;
+  el("reviewTitle").textContent = `Review · ${workloads[workload].title}`;
+  el("reviewScope").textContent = proposal.gaps.filter(g => g.scope === "Repository").map(g => g.purpose).join(" ");
   const policyStatus = !policyComparison ? "Existing policy not compared."
     : `Supplied fragment: ${policyComparison.matching.length} matching. Missing: ${policyComparison.missing.join(", ") || "none"}. Conflicts: ${policyComparison.conflicts.join(", ") || "none detected"}.`;
   el("preflight").textContent = [
@@ -187,7 +199,7 @@ function handoff(intent, labels, proposal, policyComparison, team) {
     team ? `Pilot team: ${team} · membership not verified.` : "No team mapping requested.",
   ].join("\n");
   el("packageScope").textContent = [
-    plan ? "Proposed hook pair" : "No hooks requested",
+    plan ? "Proposed hook pair" : "No hooks requested", cliPlan ? "CLI settings" : null,
     "managed candidate", team ? "team mapping and profile" : null, "validation plan", "evidence", "rollback",
     resources.length ? "named requests" : null,
   ].filter(Boolean).join(" · ");
@@ -198,7 +210,7 @@ function handoff(intent, labels, proposal, policyComparison, team) {
   offerDownload("downloadResources", "resourceJson", "boundary-resource-requests.json");
   const counts = {};
   for (const label of labels) counts[label] = (counts[label] ?? 0) + 1;
-  const rollback = "Undo only unchanged additions in this session. After restart, review both pilot files before removing them. Admins should revert only their approved policy change and verify affected users.";
+  const rollback = "Undo only unchanged additions in this session. After restart, review each added file before removing it. Admins should revert only their approved policy change and verify affected users.";
   report = {
     time: new Date().toISOString(), workload, profile: intent.review ? "review" : "guided",
     resourceRequests: resources.map(({ target, ...request }) => request),
@@ -206,6 +218,7 @@ function handoff(intent, labels, proposal, policyComparison, team) {
     declarations: counts, proposalSha256: plan?.digest ?? null, offlinePassed: plan?.checks.length ?? null,
     installation: plan ? { create: "preview", identical: "existing files match proposal", blocked: "blocked by existing files" }[plan.disposition] : "no repository changes",
     applied: false, policyComparison, hookComparison: plan?.changes ?? [], teamMappingRequested: Boolean(team),
+    cli: cliPlan ? { scope: cliPlan.scope, disposition: cliPlan.disposition, digest: cliPlan.digest, applied: false } : null,
     offline: plan ? { ...plan.runtime, denied: plan.checks.filter(c => c.outcome === "deny").length,
       deferred: plan.checks.filter(c => c.outcome === "defer").length } : null,
     basis: "Automated offline checks; live verdicts are manual and not certification.", gaps: proposal.gaps, rollback,
@@ -420,14 +433,16 @@ function recommend() {
     }
     el("recommendations").append(section);
   }
-  el("preview").textContent = proposal.repository ? "Generate and validate →" : "Generate handoff →";
+  const settings = Object.keys(cliSettings(resources)).length > 0;
+  el("scopeLabel").hidden = !settings || !state.userSettings;
+  el("preview").textContent = proposal.repository || settings ? "Review and validate →" : "Review handoff →";
 }
 
 el("next").onclick = el("revise").onclick = () => {
   step("recommend");
   recommend();
 };
-el("back").onclick = () => step("discover");
+el("back").onclick = el("discovery").onclick = () => step("discover");
 for (const [button, id] of [["admin", "handoff"], ["export", "evidence"]]) {
   el(button).onclick = () => {
     el(id).open = true;
@@ -451,23 +466,42 @@ el("sources").onchange = el("rules").oninput = () => {
 };
 el("rules").onsubmit = event => {
   event.preventDefault();
-  run(async () => {
+  run(reviewChanges);
+};
+
+async function reviewChanges() {
     clearPlan();
     const { intent, labels, proposal } = selection();
     const { review, groups, extra } = intent;
     const team = teamSlug(el("team").value);
     const comparison = comparePolicy(proposal.managed, el("baseline").value);
+    const settings = cliSettings(resources);
+    if (Object.keys(settings).length) {
+      cliPlan = await call("preview_settings", { workspace: state.workspace, scope: el("scope").value, settings });
+      el("cliPath").textContent = cliPlan.path;
+      el("cliContents").textContent = cliPlan.text;
+      el("cliStatus").textContent = {
+        create: "New file. URL matching and server startup restrictions depend on CLI support.",
+        blocked: "Existing file differs. No overwrite or automatic merge. Review separately.",
+        identical: "Existing settings match. No write needed.",
+      }[cliPlan.disposition];
+      el("cliConfirm").hidden = !cliPlan.id;
+      el("cliConsentText").textContent = cliPlan.scope === "user"
+        ? " I approve creating user settings affecting ALL repositories."
+        : " I approve creating the displayed repository settings.";
+    }
+    el("cliReview").hidden = !cliPlan;
     if (proposal.repository) plan = await call("preview_pilot", { review, groups, extra, workspace: state.workspace, compareExisting: true });
     handoff(intent, labels, proposal, comparison, team);
     el("diff").replaceChildren();
     step("results");
     el("changes").hidden = !plan;
-    el("previewHelp").hidden = plan?.disposition !== "create" || state.writable;
+    el("previewHelp").hidden = state.writable || ![plan, cliPlan].some(p => p?.disposition === "create");
     el("decisions").hidden = !plan;
     el("confirm").hidden = plan?.disposition !== "create" || !state.writable;
     if (!plan) {
       el("summary").textContent = "No repository denials selected. No hook files proposed.";
-      status("Handoff ready. No hook tests run.");
+      status(cliPlan ? "Review the CLI settings. No hook tests run." : "Handoff ready. No hook tests run.");
       return;
     }
     for (const { name, status } of plan.changes) {
@@ -483,14 +517,72 @@ el("rules").onsubmit = event => {
     if (plan.disposition === "blocked") status("Existing files differ or the pair is incomplete. Apply blocked. Review the candidate separately.", true);
     else if (plan.disposition === "identical") status("Both files already match. No installation needed.");
     else status(state.writable ? "Review the additions before applying." : "");
-  });
-};
+}
+
+function renderSettingsUndo() {
+  const section = el("settingsRollback");
+  section.replaceChildren();
+  for (const [scope, id] of Object.entries(state.settingsUndo ?? {})) {
+    if (!id) continue;
+    const consent = document.createElement("input");
+    consent.type = "checkbox";
+    const label = document.createElement("label");
+    label.append(consent, ` Remove only the unchanged ${scope} CLI settings created this session.`);
+    const button = document.createElement("button");
+    button.textContent = `Undo ${scope} settings`;
+    button.disabled = true;
+    consent.onchange = () => { button.disabled = !consent.checked; };
+    button.onclick = () => run(async () => {
+      await call("undo_settings", { workspace: state.workspace, scope, id, confirmed: consent.checked, userConsent: scope === "user" && consent.checked });
+      render(await call("refresh_inventory", { workspace: state.workspace }));
+      status(`Removed the unchanged ${scope} CLI settings.`);
+    });
+    section.append(label, button);
+  }
+  section.hidden = !section.childElementCount;
+}
+
+el("cliConsent").onchange = () => { el("applySettings").disabled = !el("cliConsent").checked; };
+el("applySettings").onclick = () => run(async () => {
+  const { scope, id } = cliPlan;
+  const confirmed = el("cliConsent").checked;
+  const result = await call("apply_settings", { workspace: state.workspace, scope, id, confirmed, userConsent: scope === "user" && confirmed });
+  state.settingsUndo[scope] = result.undo;
+  renderSettingsUndo();
+  report.cli.applied = result.matched;
+  el("cliConfirm").hidden = true;
+  el("cliStatus").textContent = "Created and read back successfully. Verify in a fresh CLI session.";
+  el("summary").textContent = "CLI settings installed. Hook approval is separate.";
+  updateReport();
+  status("Settings match the approved preview. Effective enforcement is unverified.");
+});
+
+async function sendToChat(text) {
+  try {
+    const response = await app.sendMessage({ role: "user", content: [{ type: "text", text }] });
+    if (response.isError) throw new Error("Host rejected the message.");
+    status("Sent to Copilot. No additional changes applied.");
+  } catch (error) {
+    status(`Chat handoff failed: ${error.message}. Review the details here.`, true);
+  }
+}
+el("continueChat").onclick = () => sendToChat(
+  `Boundary Manager: hooks: ${report.installation}; CLI settings: ${report.cli?.applied ? "installed and read back" : cliPlan ? `not applied (${cliPlan.disposition})` : "not requested"}; ` +
+  `${report.offlinePassed ?? 0} synthetic checks passed; ${report.outstanding} live checks outstanding, ${resources.length} unverified resource requests. ` +
+  `Use check_boundary_status with workspace ${state.workspace} and summarize next verification steps without making changes. Do not infer live enforcement.`
+);
+el("preparePr").onclick = () => sendToChat(
+  `Prepare a draft governance PR proposal for pilot team ${teamSlug(el("team").value)} in the enterprise .github-private repository. ` +
+  "Confirm the enterprise and show the diff before editing or publishing. Merge reviewed keys into copilot/teams/boundary-pilot.json and copilot/team-mappings.json, preserve stricter policies and unrelated mappings. Do not change global policy. Candidate: " +
+  JSON.stringify(report.managedProposal)
+);
 el("consent").onchange = () => { el("apply").disabled = !el("consent").checked; };
 el("remove").onchange = () => { el("undo").disabled = !el("remove").checked; };
 el("apply").onclick = () => run(async () => {
   render(await call("apply_pilot", { id: plan.id, confirmed: el("consent").checked, workspace: state.workspace }), true);
   el("confirm").hidden = true;
-  el("summary").textContent = "Installed and compared with the preview. Verify live behavior separately.";
+  el("summary").textContent = `Hook files match. ${state.verifiedChecks} synthetic checks passed again. Verify live behavior separately.`;
+  report.postApplyChecks = state.verifiedChecks;
   report.installation = "files matched preview at installation";
   report.applied = true;
   updateReport();
@@ -507,6 +599,14 @@ el("workspace").onchange = el("refresh").onclick = () => run(async () => {
 app.ontoolresult = result => run(async () => {
   render(result._meta?.inventory ?? await call("refresh_inventory"));
   if (result._meta?.workload) selectWorkload(result._meta.workload);
+  resources.push(...(result._meta?.resources ?? []));
+  renderRules();
+  if (result._meta?.reviewNow) {
+    step("recommend");
+    recommend();
+    await reviewChanges();
+    return;
+  }
   status("");
 });
 app.connect().catch(error => status(error.message, true));

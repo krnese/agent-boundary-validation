@@ -6,6 +6,7 @@ export function launchOptions(args, setup = false) {
   const { values } = parseArgs({ args, options: {
     target: { type: "string", multiple: true },
     "enable-writes": { type: "boolean" },
+    "enable-user-settings": { type: "boolean" },
     ...(setup ? { print: { type: "boolean" } } : {}),
   } });
   const targets = values.target ?? (setup ? [process.cwd()] : []);
@@ -18,5 +19,8 @@ export function launchOptions(args, setup = false) {
     if (!git?.isDirectory() && !git?.isFile()) throw new Error(`Not a Git checkout root: ${root}`);
     return root;
   });
-  return { roots: [...new Set(roots)], writable: Boolean(values["enable-writes"]), print: Boolean(values.print) };
+  const writable = Boolean(values["enable-writes"]);
+  const userSettings = Boolean(values["enable-user-settings"]);
+  if (userSettings && !writable) throw new Error("--enable-user-settings also requires --enable-writes.");
+  return { roots: [...new Set(roots)], writable, userSettings, print: Boolean(values.print) };
 }

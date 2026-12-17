@@ -34,9 +34,21 @@ export function resourceRule(kind, input, action, decision) {
   let route = "Unsupported locally · administrator review";
   if (kind === "tool" && decision === "deny") route = "Repository hook · exact name across all servers";
   if (kind === "command" && target === "git push" && decision === "approval") route = "Managed settings · Git pushes including arguments";
-  if (kind === "server") route = "Application owner · service authorization required";
-  if (kind === "endpoint") route = "Network administrator · destination policy required";
+  if (kind === "server") route = decision === "deny" && action === "access"
+    ? "CLI settings · disable named MCP server" : "Application owner · service authorization required";
+  if (kind === "endpoint") route = decision === "deny"
+    ? "CLI settings · URL denial, not network isolation" : "Network administrator · destination policy required";
   return { kind, target, action, decision, route, status: "unverified" };
+}
+
+export function cliSettings(rules) {
+  const settings = {};
+  for (const { kind, target, action, decision } of rules) {
+    if (decision !== "deny") continue;
+    if (kind === "server" && action === "access") (settings.disabledMcpServers ??= []).push(target);
+    if (kind === "endpoint") (settings.deniedUrls ??= []).push(target);
+  }
+  return settings;
 }
 
 export function withResources(intent, rules) {

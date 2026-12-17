@@ -1,8 +1,8 @@
 # Boundary Manager for GitHub Copilot
 
-Inspect a local Git checkout, describe the work, and generate a repository
-proposal, an administrator handoff and an evidence checklist. No MCP endpoint names
-are required. **The default server has no write tools.** Start with a disposable
+Describe the work in Copilot Chat, review the proposed changes and approve
+local additions in the same session. **No ZIP is required.** No MCP endpoint
+names are required for presets. **The default server has no write tools.** Start with a disposable
 clone, not a checkout containing sensitive data.
 
 ## Quick start: no JSON editing
@@ -23,21 +23,44 @@ paths, install if permitted, then start **boundary-manager** under **MCP: List S
 If VS Code offers migration to the Copilot runtime, use the one configuration
 for your active runtime. Ask Copilot:
 
-> Open Boundary Manager for customer support and diagnostics.
+> Use Boundary Manager to configure this checkout for customer support and diagnostics.
+> Show me the changes for approval now.
+
+For a named restriction, add, for example, "Deny access to the MCP server
+`demo-server` and deny connections to `https://example.invalid`." Use only
+approved non-sensitive identifiers. Copilot can pass a workload, `rules` and
+`reviewNow: true` to `open_boundary_manager`. One configured checkout opens
+directly on the review screen. Multiple checkouts require you to select a target.
+Confirm the displayed path, not just the active editor folder.
+
+**To apply**, use `node ../agent-boundary-validation/mcp-app/setup.mjs --enable-writes`
+from the target root when registering, or add `--enable-writes` to the existing
+server arguments and restart. This does not approve a change. Review and approve
+the hook pair and CLI settings separately. No existing file is replaced.
+
+Ask "Check my Boundary Manager status" (`check_boundary_status`) to compare
+this server session's additions with approved bytes and rerun synthetic tests.
+With multiple targets specify the zero-based workspace index. **Report results
+to Copilot** sends only a summary where the host supports chat messages.
+Live enforcement needs a fresh client session and observed behavior.
+
+For guided discovery instead, ask "Open Boundary Manager" or select **Discovery**:
 
 1. **Discover:** confirm the checkout and workload. User-level discovery is optional.
 2. **Recommend:** open **Resource and rule builder** to name specific targets.
    Review the local, administrator and application-owner actions.
    Adjust only what you need under **Customize recommendations**.
-3. **Generate and validate:** inspect **View changes**, apply only if approved,
-   then download the [configuration package](#configuration-package). For an
-   approved installation, use the write-enabled setup below.
+3. **Review and validate:** inspect **View changes** and the destination of
+   each proposed file. Apply only the changes you approve. Use the optional
+   [configuration package](#configuration-package) for offline review.
 
 ### Setup options
 
-- For confirmed local changes, append `--enable-writes` to the setup command
-  and approve the updated registration. This enables write tools; it does not
-  apply files. Restart the server and review the proposal again.
+- Optional user scope requires **both** `--enable-writes --enable-user-settings`.
+  Choose **Customize** and explicitly switch the CLI settings destination from
+  repository to user. Separate confirmation is required. This affects all
+  repositories and is not available with a custom `COPILOT_HOME`. Existing
+  user settings are never merged or replaced.
 - To select multiple checkouts, pass `--target "/path/to/first" --target "/path/to/second"`.
   Only explicitly listed roots are selectable. Otherwise setup uses the current
   directory. The first target opens initially, not necessarily the active editor.
@@ -106,11 +129,12 @@ clears the list. Changing workloads retains explicit rules in the same checkout.
 | Example request | What happens |
 |---|---|
 | MCP server `case-management` / read / allow only if authorized | Service authorization request, not a grant or server allowlist |
+| MCP server `demo-server` / access / deny | CLI `disabledMcpServers` entry; does not revoke access at the service |
 | Tool `demo.send` / execute / deny | Exact hook denial across all matching tool names, not a server-specific restriction |
 | Tool `demo.send` / execute / require approval | Unsupported locally; administrator review |
 | File `**/*.env` / read / deny | Pattern recorded for review; no local path enforcement |
 | Directory `reports` / write / require approval | Recursive request `reports/**`; no local path enforcement |
-| Endpoint `https://example.org` / connect / deny | Network policy request; origins only, no credentials, path or query |
+| Endpoint `https://example.org` / connect / deny | CLI `deniedUrls` entry; origins only, no credentials, path or query. Not network isolation. |
 | Command `git push` / execute / require approval | Managed settings candidate for Git pushes including arguments; conflicts with shell denial |
 
 Other command requests are review-only. No command runs and no endpoint is
@@ -143,26 +167,32 @@ manual checks. Exact denied tool names are visible in generated hook files.
    them with the owner. Review-only is for disposable review workspaces: it
    denies everything except the listed read/search tools, including builds,
    edits and MCP calls. This can prevent reopening the app from that workspace.
-3. **Generate and validate.** Review the generated `preToolUse` JSON, script and
+3. **Review and validate.** Review the generated `preToolUse` JSON, script and
    decisions. The server runs its own bundled hook against synthetic tool names,
    never scripts from the target checkout. `defer` means the hook made no
    approval decision. The digest identifies the proposed files, not the effective
-   policy. No target files have changed. Without local denials the app creates
-   a handoff only. Existing pilot files are compared byte-for-byte with the
+   policy. No target files have changed. Without hook denials the app skips
+   hook tests. Existing pilot files are compared byte-for-byte with the
    candidate, never run. An identical pair needs no installation. Any occupied
    destination blocks writes, including a partial pair. Only the proposed
    pair is tested, not the combined behavior of other hooks.
 4. **Apply only if approved.** In write-enabled mode, confirm the target and
-   both additions, tick the confirmation box and select **Apply locally**.
+   both additions, tick the confirmation box and select **Apply hooks and recheck**.
+   Use **Apply CLI settings and verify** separately if a settings file is proposed.
    Use a trusted host that respects MCP Apps tool visibility; UI confirmation
    is not independent identity verification or an enterprise approval.
 
-The only proposed additions are `.github/hooks/boundary-pilot.json` and
-`.github/hooks/boundary-pilot.mjs`. Missing parent directories are created.
+Hook additions are `.github/hooks/boundary-pilot.json` and
+`.github/hooks/boundary-pilot.mjs`. CLI settings use `.github/copilot/settings.json`
+or, only with user opt-in, `~/.copilot/settings.json`. The app supports only
+`disabledMcpServers` and `deniedUrls` for direct settings creation. Check
+`copilot config --repo disabledMcpServers` and `copilot config --repo deniedUrls`
+for the repository scope. Check client support separately; these are not
+VS Code or enterprise enforcement claims. Missing parent directories are created.
 Existing destination files and linked directories are rejected. No in-place
 merges, edits to managed settings, changes to other hooks, commits or pushes.
 Avoid concurrent edits while applying. Check `git status --short --untracked-files=all`
-and inspect both new files before sharing them. A repository hook can affect
+and inspect new files before sharing them. A repository hook can affect
 other supported clients and users if you commit it.
 
 ## Configuration package
@@ -174,7 +204,7 @@ missing paths and differences, not baseline values. A difference is a review
 item, not permission to weaken a stricter setting. Unrelated keys are not
 evaluated. This is not a check of effective policy or team membership.
 
-In step 3, **Download package (.zip)** or expand **Review or copy package
+In step 3, expand **Optional · export for offline review** to **Download package (.zip)** or **Review or copy package
 files** if host downloads are unavailable. Export again after applying or
 recording evidence. Extract outside the checkout and review before sharing:
 the ZIP includes names and identifiers omitted from the standalone report.
@@ -182,6 +212,7 @@ the ZIP includes names and identifiers omitted from the standalone report.
 | File inside the ZIP | Intended use |
 |---|---|
 | `repository/.github/hooks/` | Exact proposed pair if requested. Use confirmed in-app apply; do not overwrite conflicting files. |
+| `repository/.github/copilot/settings.json` or `user/.copilot/settings.json` | CLI restriction candidate for the selected scope, if requested. |
 | `administrator/managed-settings.json` | Selected managed settings candidate for administrator review, not a global replacement. |
 | `administrator/copilot/teams/boundary-pilot.json` and `administrator/copilot/team-mappings.json` | Only generated with a team slug. Merge reviewed fragments into the corresponding `copilot/` paths in `.github-private`. Resolve naming conflicts first. |
 | `validation-plan.json` | Synthetic decisions and owner-specific live checks. |
@@ -189,12 +220,17 @@ the ZIP includes names and identifiers omitted from the standalone report.
 | `resource-requests.json` | Optional named requests, not executable policy. |
 | `rollback.json` | Rollback guidance; lists additions only after this run installs them. |
 
-Only the two local hook files can be applied by the app. No device settings,
+Only local hooks and the specified CLI restrictions can be applied. No device policies,
 team mappings, managed policies or service permissions are installed. Have
 the administrator review existing restrictions and client compatibility,
 pilot with the named team, and verify before considering wider rollout.
 
 ## Hand off and verify
+
+Enter a pilot team in **Administrator options**. On hosts with chat messaging,
+**Prepare governance PR in chat** sends the team slug and candidate settings to
+Copilot for a proposed diff. Confirm the governance repository and review the
+diff separately. The app does not create, publish or merge a PR itself.
 
 The [control catalogue](catalogue.mjs) supplies owners, dependencies, checks
 and required evidence. Use **Download** when offered by your host, otherwise
@@ -230,9 +266,9 @@ and an ordinary task that should still work. Missing attempts, unrelated
 denials and startup errors are **unverified**. Record client, version, OS,
 observed result and policy revision, not raw case contents.
 
-**Undo** in the original app session removes only the two files created by that
-server instance, and only if both still match. After a restart, review and
-remove those two additions manually if unchanged, or revert their dedicated
+**Undo** in the original app session removes only the unchanged files created
+by that server instance. Hook and CLI settings rollback are separate. After a
+restart, review and remove additions manually if unchanged, or revert their dedicated
 commit through normal review. Remove `--enable-writes` and restart when done.
 
 ## Boundaries

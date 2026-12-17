@@ -9,7 +9,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { manager, personalInventory } from "./manager.mjs";
 import { buildPlan, defaultsFor } from "./catalogue.mjs";
-import { resourceRule, withResources } from "./resources.mjs";
+import { cliSettings, resourceRule, withResources } from "./resources.mjs";
+import { settingsManager } from "./settings.mjs";
 import { archive, comparePolicy, deploymentFiles, teamSlug } from "./deployment.mjs";
 import { unzipSync, strFromU8 } from "fflate";
 
@@ -31,11 +32,12 @@ function fixture(t) {
   return { root, dir };
 }
 
-async function connect(t, root, write = false, others = []) {
+async function connect(t, root, write = false, others = [], userSettings = false) {
   const client = new Client({ name: "smoke", version: "1" });
   const args = [fileURLToPath(new URL("./server.mjs", import.meta.url)), "--target", root];
   for (const path of others) args.push("--target", path);
   if (write) args.push("--enable-writes");
+  if (userSettings) args.push("--enable-user-settings");
   await client.connect(new StdioClientTransport({ command: process.execPath, args, env: { HOME: root, USERPROFILE: root } }));
   t.after(() => client.close());
   return client;
@@ -45,15 +47,76 @@ test("stdio serves a self-contained app with no default write tools and no raw c
   const { root } = fixture(t);
   const client = await connect(t, root);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ["browse_checkout", "inspect_user_declarations", "open_boundary_manager", "preview_pilot", "refresh_inventory"]);
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ["browse_checkout", "check_boundary_status", "inspect_user_declarations", "open_boundary_manager", "preview_pilot", "preview_settings", "refresh_inventory"]);
   const result = await client.callTool({ name: "open_boundary_manager", arguments: {} });
   assert.doesNotMatch(JSON.stringify(result), /private-fixture/);
   assert.equal(result._meta.inventory.sources[0].servers[0].name, "sample");
   const uri = tools.find(tool => tool.name === "open_boundary_manager")._meta.ui.resourceUri;
   const { contents } = await client.readResource({ uri });
   assert.match(contents[0].mimeType, /text\/html;profile=mcp-app/);
-  assert.match(contents[0].text, /Generate and validate/);
+  assert.match(contents[0].text, /Review and validate/);
   assert.doesNotMatch(contents[0].text, /\/\* bundle \*\/|<script src=/);
+});
+
+test("chat prepares a read-only review; only confirmed restrictive settings can be installed", async t => {
+  const { root } = fixture(t);
+  const client = await connect(t, root, true);
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const rules = [
+    { kind: "server", target: "sample", action: "access", decision: "deny" },
+    { kind: "endpoint", target: "https://example.invalid/", action: "connect", decision: "deny" },
+    { kind: "server", target: "other", action: "read", decision: "deny" },
+  ];
+  const opened = await call("open_boundary_manager", { workload: "support", reviewNow: true, rules });
+  assert.equal(opened._meta.reviewNow, true);
+  const settings = cliSettings(opened._meta.resources);
+  assert.deepEqual(settings, { disabledMcpServers: ["sample"], deniedUrls: ["https://example.invalid"] });
+  assert.doesNotMatch(JSON.stringify(opened.content), /example\.invalid/);
+  const scope = "repository";
+  assert.ok((await call("preview_settings", { scope: "user", settings })).isError);
+  assert.ok((await call("preview_settings", { scope, settings: { ...settings, disableAllHooks: true } })).isError);
+  const { path, id } = (await call("preview_settings", { scope, settings })).structuredContent;
+  assert.equal(path, join(root, ".github/copilot/settings.json"));
+  const approval = { id, scope, confirmed: true, userConsent: false };
+  assert.ok((await call("apply_settings", { ...approval, confirmed: false })).isError);
+  assert.equal(existsSync(path), false);
+  const installed = (await call("apply_settings", approval)).structuredContent;
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), settings);
+  assert.ok((await call("apply_settings", approval)).isError);
+  await call("undo_settings", { ...approval, id: installed.undo });
+  assert.equal(existsSync(path), false);
+});
+
+test("user settings require their own authorization and preserve edits", async t => {
+  const { root } = fixture(t);
+  const client = await connect(t, root, true, [], true);
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const scope = "user";
+  const { path, id } = (await call("preview_settings", { scope, settings: { disabledMcpServers: ["example"] } })).structuredContent;
+  assert.equal(path, join(root, ".copilot/settings.json"));
+  const approval = { id, scope, confirmed: true, userConsent: true };
+  assert.ok((await call("apply_settings", { ...approval, userConsent: false })).isError);
+  assert.equal(existsSync(path), false);
+  const installed = (await call("apply_settings", approval)).structuredContent;
+  writeFileSync(path, '{"other":true}');
+  assert.ok((await call("undo_settings", { ...approval, id: installed.undo })).isError);
+  assert.equal(readFileSync(path, "utf8"), '{"other":true}');
+});
+
+test("settings refuse stale targets, preexisting content and directory links", t => {
+  const { root } = fixture(t);
+  const dir = join(root, ".github/copilot");
+  const settings = settingsManager(root, "repository", true);
+  const input = { deniedUrls: ["https://example.invalid"] };
+  const pending = settings.preview(input);
+  mkdirSync(dir);
+  writeFileSync(pending.path, '{"existing":true}');
+  assert.throws(() => settings.apply(pending.id), /occupied/);
+  assert.equal(settings.preview(input).disposition, "blocked");
+  assert.equal(readFileSync(pending.path, "utf8"), '{"existing":true}');
+  rmSync(dir, { recursive: true });
+  symlinkSync(join(root, ".vscode"), dir, "junction");
+  assert.throws(() => settings.preview(input), /regular directories/);
 });
 
 test("deployment package preserves tested bytes and separates team, validation, rollback and evidence", t => {
@@ -249,7 +312,7 @@ test("app-only writes require confirmation and a current preview; undo preserves
   const { root, dir } = fixture(t);
   const client = await connect(t, root, true);
   const { tools } = await client.listTools();
-  for (const tool of tools.filter(item => item.name !== "open_boundary_manager")) {
+  for (const tool of tools.filter(item => !["open_boundary_manager", "check_boundary_status"].includes(item.name))) {
     assert.deepEqual(tool._meta.ui.visibility, ["app"]);
   }
   const call = (name, args) => client.callTool({ name, arguments: args });
@@ -259,6 +322,10 @@ test("app-only writes require confirmation and a current preview; undo preserves
   assert.equal((await call("apply_pilot", { id, confirmed: false })).isError, true);
   assert.equal(existsSync(join(dir, "boundary-pilot.json")), false);
   const applied = (await call("apply_pilot", { id, confirmed: true })).structuredContent;
+  assert.equal(applied.verifiedChecks, checks.length);
+  const status = await call("check_boundary_status", {});
+  assert.match(status.content[0].text, /matches approved files/);
+  assert.doesNotMatch(JSON.stringify(status), /private-fixture|demo-update|boundary-app-/);
   for (const [file, value] of Object.entries(files)) assert.equal(readFileSync(join(dir, file), "utf8"), value);
   assert.equal((await call("apply_pilot", { id, confirmed: true })).isError, true);
   const undone = await call("undo_pilot", { id: applied.undo, confirmed: true });
@@ -277,6 +344,7 @@ test("refuses stale inventory, existing destinations, and edits before undo", t 
   const installed = pilot.apply(pilot.preview(custom).id);
   assert.throws(() => pilot.preview(review), /already in use/);
   writeFileSync(join(dir, "boundary-pilot.mjs"), "changed");
+  assert.deepEqual(pilot.verify(), { status: "changed or missing" });
   assert.throws(() => pilot.undo(installed.undo), /changed/);
   assert.equal(readFileSync(join(dir, "boundary-pilot.mjs"), "utf8"), "changed");
   assert.ok(existsSync(join(dir, "boundary-pilot.json")));

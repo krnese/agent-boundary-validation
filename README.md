@@ -27,9 +27,9 @@ ship with it:
 ## Configure a local pilot in VS Code
 
 [Open the Boundary Manager setup guide](mcp-app/README.md) for an optional MCP App.
-Inspect project MCP declarations, select additional tool restrictions and test a
-preview locally. By default it cannot write. With explicit opt-in it adds two new
-hook files to a chosen checkout, without replacing existing hooks or managed settings.
+Ask Copilot to prepare changes and review them in the session. By default the app
+cannot write. With explicit opt-in it can create repository hooks and restrictive
+CLI settings without replacing existing files. No download is required.
 
 ## The picture
 

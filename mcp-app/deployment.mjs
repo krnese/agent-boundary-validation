@@ -33,7 +33,7 @@ export function teamSlug(input) {
   return slug;
 }
 
-export function deploymentFiles({ report, plan, resources, team }) {
+export function deploymentFiles({ report, plan, resources, team, cliPlan }) {
   const slug = teamSlug(team);
   const files = {};
   const json = (name, value) => { files[name] = JSON.stringify(value, null, 2) + "\n"; };
@@ -46,6 +46,8 @@ export function deploymentFiles({ report, plan, resources, team }) {
   if (plan) {
     for (const [name, content] of Object.entries(plan.files)) files[`repository/.github/hooks/${name}`] = content;
   }
+  const settingsPath = cliPlan?.scope === "user" ? "user/.copilot/settings.json" : "repository/.github/copilot/settings.json";
+  if (cliPlan) files[settingsPath] = cliPlan.text;
   if (resources.length) json("resource-requests.json", resources);
   json("validation-plan.json", {
     proposalSha256: report.proposalSha256,
@@ -57,7 +59,8 @@ export function deploymentFiles({ report, plan, resources, team }) {
   json("rollback.json", {
     instructions: report.rollback,
     proposalSha256: report.proposalSha256,
-    installedByThisRun: report.applied,
+    installedByThisRun: report.applied || Boolean(report.cli?.applied),
+    cliAddition: report.cli?.applied ? settingsPath : null,
     additions: report.applied ? Object.keys(plan.files).map(name => `.github/hooks/${name}`) : [],
   });
   files["README.txt"] = [

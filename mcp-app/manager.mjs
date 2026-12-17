@@ -195,8 +195,18 @@ export function manager(target, writable) {
     if (names.some(name => readFileSync(join(dir, name), "utf8") !== plan.files[name])) {
       throw new Error("Installed files differ from the preview. Review both files manually.");
     }
-    installed = { files: plan.files, id: randomUUID() };
-    return scan();
+    installed = { ...plan, id: randomUUID() };
+    return { ...scan(), verifiedChecks: verify().checks };
+  }
+
+  function verify() {
+    if (!installed) return { status: "not installed by this session" };
+    if (!checkPath() || !names.every(name => inspect(dir, name) === "file" &&
+        stat(join(dir, name)).size === Buffer.byteLength(installed.files[name]) &&
+        readFileSync(join(dir, name)).equals(Buffer.from(installed.files[name])))) {
+      return { status: "changed or missing" };
+    }
+    return { status: "matches approved files", checks: validate(installed).length };
   }
 
   function undo(id) {
@@ -221,5 +231,5 @@ export function manager(target, writable) {
       .map(item => ({ name: item.name, directory: item.isDirectory() }));
     return { entries: entries.slice(0, 500), truncated: entries.length > 500 };
   }
-  return { scan, preview, apply, undo, browse };
+  return { scan, preview, apply, undo, browse, verify };
 }

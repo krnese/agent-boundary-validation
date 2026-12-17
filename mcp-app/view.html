@@ -92,7 +92,7 @@
         </select></label>
         <button>Add rule</button>
       </div>
-      <p class="note">Only exact tool denials generate hook rules. Verify the runtime name; it may differ from a declaration. Other decisions are requests, never grants.</p>
+      <p class="note">Exact tool denials generate hooks. Denying server access or an endpoint proposes CLI settings. Verify runtime names. No decision grants access.</p>
     </form>
     <div id="ruleList"></div>
   </details>
@@ -140,12 +140,16 @@
       </label>
       <p class="note">Approved non-sensitive keys only. Values stay in this view. No automatic policy merge or installation.</p>
     </details>
-    <div class="row actions"><button type="button" id="back">← Workload</button><button class="primary" id="preview">Generate and validate →</button></div>
+    <label id="scopeLabel" hidden>CLI settings destination
+      <select id="scope"><option value="repository">This repository</option><option value="user">User · all repositories</option></select>
+    </label>
+    <div class="row actions"><button type="button" id="back">← Workload</button><button class="primary" id="preview">Review and validate →</button></div>
   </form>
   <p id="collision"></p>
 </section>
 <section id="results" hidden>
-  <h2>Validation results</h2>
+  <h2 id="reviewTitle">Review changes</h2>
+  <p id="reviewScope"></p>
   <p id="summary"></p>
   <p id="preflight"></p>
   <p id="live"></p>
@@ -160,19 +164,33 @@
   <p>Defer means normal permissions still apply. Live Copilot execution is unverified.</p></details>
   <div id="confirm" hidden>
     <label><input type="checkbox" id="consent"> I reviewed both files and approve adding them to this checkout.</label>
-    <button class="primary" id="apply" disabled>Apply locally</button>
+    <button class="primary" id="apply" disabled>Apply hooks and recheck</button>
+  </div>
+  <div id="cliReview" hidden>
+    <h2>Copilot CLI restrictions</h2>
+    <p id="cliPath"></p>
+    <pre id="cliContents"></pre>
+    <p id="cliStatus"></p>
+    <div id="cliConfirm" hidden>
+      <label><input type="checkbox" id="cliConsent"><span id="cliConsentText"></span></label>
+      <button class="primary" id="applySettings" disabled>Apply CLI settings and verify</button>
+    </div>
   </div>
   <p id="previewHelp" hidden>Preview only. Run setup with --enable-writes and restart the server to enable confirmed additions.</p>
-  <h2>Configuration package</h2>
+  <button id="continueChat" hidden>Report results to Copilot</button>
+  <details id="optionalPackage">
+  <summary>Optional · export for offline review</summary>
   <p id="packageScope"></p>
   <p class="note">Review before sharing: includes exact tool names, resource targets, team and evidence IDs when supplied. Extract outside the checkout. Never replace existing policy.</p>
-  <button id="downloadPackage" class="primary" hidden>Download package (.zip)</button>
+  <button id="downloadPackage" hidden>Download package (.zip)</button>
   <details id="packageReview">
     <summary>Review or copy package files</summary>
     <div id="packageFiles"></div>
   </details>
+  </details>
   <div class="row actions">
-    <button id="revise">← Recommendations</button>
+    <button id="revise">← Customize</button>
+    <button id="discovery">Discovery</button>
     <button id="admin">Administrator handoff</button>
     <button id="export">Evidence report</button>
   </div>
@@ -181,6 +199,10 @@
   <p id="adminGaps"></p>
   <p>Proposal only. Ask the administrator to merge supported keys into a pilot team policy, preserving existing restrictions. Do not replace enterprise defaults. Mandatory sandboxing can block unsupported clients.</p>
   <pre id="candidate"></pre>
+  <div id="governance" hidden>
+    <p>Send this candidate and pilot team slug to Copilot to prepare a governance PR. No repository changes or publication without further approval.</p>
+    <button id="preparePr">Prepare governance PR in chat</button>
+  </div>
   <button id="downloadCandidate" hidden>Download admin proposal</button>
   <p id="integration"></p>
   </details>
@@ -196,6 +218,7 @@
     <button id="downloadReport" hidden>Download evidence report</button>
   </details>
 </section>
+<section id="settingsRollback" hidden></section>
 <section id="rollback" hidden>
   <label><input type="checkbox" id="remove"> Remove only this session’s unchanged additions.</label>
   <button id="undo" disabled>Undo installation</button>
